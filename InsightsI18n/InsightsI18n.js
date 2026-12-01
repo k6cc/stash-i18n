@@ -22,7 +22,7 @@
   window.__InsightsI18nLoaded = true;
 
   // ==================== i18n ====================
-  var PLUGIN_VERSION = '2.15.3-1';
+  var PLUGIN_VERSION = '2.17.0-1';
   var _intlLocale = '';
   function tc(zh, en) {
     if (_intlLocale.indexOf('zh') === 0) return zh;
@@ -60,7 +60,7 @@
   console.log('[InsightsI18n] Insights I18n v' + PLUGIN_VERSION + ' loaded');
 
   const PLUGIN_ID = "InsightsI18n";
-  const DATA_KEYS = ["watch", "ostatsImported", "dupLog", "prefs"];   // in Suite Data's store when it is installed
+  const DATA_KEYS = ["watch", "ostatsImported", "dupLog", "prefs", "watchScenes"];   // in Suite Data's store when it is installed
   const DEBUG = (() => { try { return localStorage.getItem("insightsI18nDebug") === "1"; } catch (_) { return false; } })();
   const log = (m, lvl = "log") => { if (DEBUG || lvl === "error") console[lvl](`[${PLUGIN_ID}]`, m); };
   // the suite's shared runtime (2.15.0): GraphQL with a timeout, the toast,
@@ -409,7 +409,8 @@
       best,
       longestBreak,
       daysSinceLast: lastDay === null ? null : daysBetween(lastDay, today),
-      avgGapDays: gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : null,
+      // 2.16.1 (design audit): "usually" from one or two gaps is not a habit yet
+      avgGapDays: gaps.length >= 3 ? gaps.reduce((a, b) => a + b, 0) / gaps.length : null,
     };
   }
 
@@ -608,6 +609,21 @@
     { scene: true, id: "interactive", label: "Interactive", labelZh: "可交互", get: (s) => (s.interactive ? "interactive" : "not interactive") },
   ];
 
+  // 2.16.1 (design audit; Performers Toolkit 0.32.2's rule): a lift is worth printing only on enough to
+  // tell. With 2 O's in a handful of scenes a group read as "12×" and led Your strongest pulls, because
+  // `small` let a group through on 3 plays whatever metric was shown. A lift needs the library to have
+  // 10 of the metric in all (under that one O is over a tenth of the share), and the group 3 of its own,
+  // or 3 expected from its size: 0 O's where 15 were expected is a real "less", 0 where 0.2 were is not.
+  // Watch time counts its plays. Rows that fail keep their place with a plain count, no "×", tone or rank.
+  const LIFT_ROW_MIN = 3, LIFT_TOT_MIN = 10;
+  const liftCount = (r, metric) => (metric === "o" ? +r.o || 0 : +r.plays || 0);
+  const liftTotal = (tot, metric) => (metric === "o" ? +(tot && tot.o) || 0 : +(tot && tot.plays) || 0);
+  function liftSure(r, tot, metric) {
+    const all = liftTotal(tot, metric);
+    if (all < LIFT_TOT_MIN) return false;
+    return liftCount(r, metric) >= LIFT_ROW_MIN || (+r.libShare || 0) * all >= LIFT_ROW_MIN;
+  }
+
   // One dimension's rows. A scene counts once per value, however many of
   // its performers share it. Shares are of the library's scenes, O's,
   // plays and watch time; lift = share of O's / share of scenes (and the
@@ -795,6 +811,7 @@
 
   // Watch per O over the last `days`: tracked seconds / dated O's on the
   // days that have tracking (so days before tracking began do not count).
+  // 2.16.1 (design audit): an average needs LIFT_ROW_MIN O's; one O in a month made "about 9 h per O".
   function watchPerO(watchByDay, byDay, now, days = 30) {
     let secs = 0, os = 0;
     for (let i = 0; i < days; i++) {
@@ -803,7 +820,7 @@
       secs += watchByDay[k];
       os += byDay.get(k) || 0;
     }
-    return os ? secs / os : null;
+    return os >= LIFT_ROW_MIN ? secs / os : null;
   }
 
   // Merge O Stats' watch_data.json into ours: per day, the larger of the
@@ -828,6 +845,57 @@
     const out = { ...(stored || {}) };
     for (const [k, v] of Object.entries(pending || {})) out[k] = Math.round((out[k] || 0) + v);
     return out;
+  }
+  // 2.16.0: the same seconds per scene, `{day: {sceneId: [seconds, first]}}`
+  // (first = when that scene's player first played that day, ms). Stash's
+  // play_duration is a scene's lifetime total and play_history has no
+  // lengths, so a day's time per scene can only come from this tracker; the
+  // tick that adds a second to `watch` adds it here too, so a day's rows add
+  // up to its total. Seconds add, first keeps the earlier; other days and
+  // scenes ride through untouched (rule 5), a value that is not a pair is kept.
+  function addWatchScenes(stored, pending) {
+    const out = { ...(stored || {}) };
+    for (const [day, per] of Object.entries(pending || {})) {
+      if (!per || typeof per !== "object") continue;
+      const d = out[day] && typeof out[day] === "object" && !Array.isArray(out[day]) ? { ...out[day] } : {};
+      for (const [id, v] of Object.entries(per)) {
+        if (!Array.isArray(v) || !Number.isFinite(v[0])) continue;
+        const was = Array.isArray(d[id]) ? d[id] : [0, 0];
+        const firsts = [was[1], v[1]].filter((x) => Number.isFinite(x) && x > 0);
+        d[id] = [Math.round((Number(was[0]) || 0) + v[0]), firsts.length ? Math.min(...firsts) : 0];
+      }
+      out[day] = d;
+    }
+    return out;
+  }
+  // Seconds watched as a phone-short phrase: "<1 min", "30 min", "1 h 5 min", "2 h".
+  // Floored like fmtDur, so rows never read more than the day's total.
+  function fmtWatched(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    if (s < 60) return tc("不到 1 分钟", "<1 min");
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return h ? (m ? tc(`${h} 小时 ${m} 分`, `${h} h ${m} min`) : tc(`${h} 小时`, `${h} h`)) : tc(`${m} 分钟`, `${m} min`);
+  }
+  // The day window's list (2.16.0, forum): one row per scene, from the
+  // timeline's events and the tracker's seconds for that day. t is the
+  // first of them (first play, O or tracked second), so a scene played three
+  // times shows when it was first played; secs is the day's time on it; o
+  // its O's that day. A scene watched but with no play in Stash's history
+  // (Stash counts a play only past its threshold) still gets its row, so the
+  // rows add up to the day's tracked total. Scenes no longer in the library
+  // are left out.
+  function dayRows(ev, perDay, byId) {
+    const rows = new Map();
+    const row = (scene) => { let r = rows.get(scene.id); if (!r) rows.set(scene.id, (r = { scene, t: Infinity, o: 0, plays: 0, secs: 0 })); return r; };
+    for (const e of ev || []) { const r = row(e.scene); r.t = Math.min(r.t, e.t); if (e.o) r.o += 1; else r.plays += 1; }
+    for (const [id, v] of Object.entries(perDay && typeof perDay === "object" ? perDay : {})) {
+      const scene = rows.has(String(id)) ? rows.get(String(id)).scene : byId.get(String(id));
+      if (!scene || !Array.isArray(v)) continue;
+      const r = row(scene);
+      r.secs += Math.max(0, Number(v[0]) || 0);
+      if (Number.isFinite(v[1]) && v[1] > 0) r.t = Math.min(r.t, v[1]);
+    }
+    return [...rows.values()].sort((a, b) => a.t - b.t).map((r) => (r.t === Infinity ? { ...r, t: null } : r));
   }
 
   // Stash's interface language (Settings > Interface > Language, "en-GB") as a locale, or "" (2.13.1)
@@ -1173,7 +1241,8 @@
       return { id, name: b.name, together, share: together / a, lift: (together / a) / (b.n / n) };
     });
     rows.sort((x, y) => y.lift - x.lift || y.together - x.together);
-    return { n: a, rows };
+    // 2.16.1 (design audit): with under LIFT_TOT_MIN scenes of its own every share is a few scenes, so no lift
+    return { n: a, rows, sure: a >= LIFT_TOT_MIN };
   }
 
   // Studios grouped under their top parent. A network is a parent with at
@@ -1623,17 +1692,21 @@
     const share = (r) => (metric === "watch" ? r.watchShare : metric === "plays" ? r.playShare : r.oShare);
     const rows = T.rows.map((r) => {
       const lift = r.libShare ? share(r) / r.libShare : 0;
-      return { ...r, mShare: share(r), mLift: lift, score: strength(lift, r.scenes),
-               small: r.scenes < minScenes || (r.o < 2 && r.plays < 3) };
+      const small = r.scenes < minScenes || (r.o < 2 && r.plays < 3);
+      return { ...r, mShare: share(r), mLift: lift, score: strength(lift, r.scenes), small,
+               sure: !small && liftSure(r, T.total, metric === "o" ? "o" : "plays") };
     });
     const shown = rows.filter((r) => opts.small || !r.small);
-    const byScore = shown.slice().sort((a, b) => b.score - a.score || b.scenes - a.scenes);
-    byScore.forEach((r, i) => { r.rank = i + 1; r.top = i < 3 && r.mLift >= 1.25; });
+    // 2.16.1: the sure ones by strength, then the rest by size; only a sure one has a rank or the highlight
+    const byScore = shown.slice().sort((a, b) => Number(!a.sure) - Number(!b.sure) || (a.sure ? b.score - a.score : 0) || b.scenes - a.scenes);
+    let rank = 0;
+    byScore.forEach((r) => { r.rank = r.sure ? ++rank : null; r.top = !!r.sure && r.rank <= 3 && r.mLift >= 1.25; });
     let ordered;
     if (opts.sort === "size") ordered = shown.slice().sort((a, b) => b.scenes - a.scenes);
     else if (isOrdinal(dimId) && opts.sort !== "pull") ordered = shown.slice().sort((a, b) => ordinalKey(dimId, a.value) - ordinalKey(dimId, b.value));
     else ordered = byScore;
-    return { rows: ordered, hidden: rows.length - shown.length, small: rows.filter((r) => r.small).length, minScenes };
+    return { rows: ordered, hidden: rows.length - shown.length, small: rows.filter((r) => r.small).length, minScenes,
+             unsure: shown.filter((r) => !r.sure && !r.small).length, enough: liftTotal(T.total, metric === "o" ? "o" : "plays") >= LIFT_TOT_MIN };
   }
 
   // Position on a log scale centred on 1x: 1/4x is -1, 4x is +1.
@@ -2212,15 +2285,16 @@
       streaks, recordDay, periodBars, calendar, weekdayHour, dayEvents, cupOf, heightGroup, weightGroup, ageAt,
       ageGroup, careerGroup, naturalGroup, flagOf, lengthGroup, resolutionGroup, eraGroup, castGroup,
       PERFORMER_TRAITS, SCENE_TRAITS, traitRows, liftTone, performerTable, topScenes, library, ratingBands,
-      backlog, BACKLOG, encodeCriterion, listUrl, watchPerO, mergeOStats, addWatch, yesNo,
+      backlog, BACKLOG, encodeCriterion, listUrl, watchPerO, mergeOStats, addWatch, addWatchScenes, fmtWatched, dayRows, yesNo,
       countryCode, codecName, containerName, resBucket, fpsBucket, shapeOf, percentile, fileStats, upgrades, spaceHogs,
       healthScore, gradeOf, rawAge, dateConflicts, sameNames, futureDates, emptyStudios, shotOn, growth, tagCounts, coTags, networks,
       pairs, newFaces, ageCounts, notable, nonstop,
-      isEfficient, dupChoose, dupPick, mergePlan, parseDupLog, withDupLog, DUP_LOG_MAX, CODEC_EFF, picQuality, stars, mergeValues, notEfficient, isOrdinal, ordinalKey, strength, rankTraits, liftPos,
+      isEfficient, dupChoose, dupPick, mergePlan, parseDupLog, withDupLog, DUP_LOG_MAX, CODEC_EFF, picQuality, stars, mergeValues, notEfficient, isOrdinal, ordinalKey, strength, rankTraits, liftPos, LIFT_ROW_MIN, LIFT_TOT_MIN, liftSure, pullsOf, tabInView,
       sceneTotals, totalsMatch, activityDiff, mergeScenes, parseLockdown, lockdownModel,
       codecTier, isPoor, tierColor, TIER_COLOR, audioColor, RES_COLOR, CODEC_RANK, nextConfig, withWatch, moviesRenamed,
       mvUrl, toolkitTab, refreshStash,
       HUB_KNOWN, hubPresent, hubNorm, hubTotals, hubOrder, hubQueue, hubQueueView, hubKeepLost, HUB_LOOK, hubLook, hubPick,
+      hubCounts, clockOf, dupNoArg,
       focusables, keyActs, ago, ACT_SEL, RT, calStep, CAL_KEYS, focusKey, withTab, tabOf, moviesDue, checkFailedText, statsOrLast, CHECK_UNKNOWN };
     return;
   }
@@ -2547,12 +2621,20 @@
   const DUP_WANT = ["id", "title", "o_counter", "play_count", "paths { screenshot }", "rating100", "organized", "created_at",
     "code", "details", "director", "date", "urls", "resume_time", "play_duration", "studio { id }", "tags { id }", "performers { id }",
     "galleries { id }", "groups { group { id } scene_index }", "stash_ids { endpoint stash_id }", "scene_markers { id }"];
+  // 2.17.0 (user: the duplicate finder "needs to be more robust"): Stash
+  // compares every scene's phash in one request, minutes on a big library;
+  // the suite's 60 s limit cut it off and the second form ran the whole
+  // match again. Now 15 minutes, and the form without duration_diff only
+  // when Stash says it does not know that argument (an older Stash).
+  const DUP_TIMEOUT_MS = 15 * 60000;
+  function dupNoArg(e) { return /duration_diff|Unknown argument|unknown field/i.test(String((e && e.message) || "")); }
   async function loadDuplicates() {
     const ff = pick(await fieldsOf("VideoFile"), ["id", "size", "width", "height", "video_codec", "bit_rate", "duration", "frame_rate", "basename"]);
     const sf = pick(await fieldsOf("Scene"), DUP_WANT) || "id title o_counter play_count paths { screenshot }";
     const q = (diff) => `query { findDuplicateScenes(distance: 0${diff ? ", duration_diff: 1" : ""}) { ${sf} files { ${ff} } } }`;
     let d;
-    try { d = await gql(q(true)); } catch (_) { d = await gql(q(false)); }
+    try { d = await RT.gql(q(true), {}, { timeout: DUP_TIMEOUT_MS }); }
+    catch (e) { if (!dupNoArg(e)) throw e; d = await RT.gql(q(false), {}, { timeout: DUP_TIMEOUT_MS }); }
     return (d?.findDuplicateScenes || []).map((g) => g.map((s) => {
       const f = (s.files || [])[0] || {};
       return { id: String(s.id), title: s.title || f.basename || tc(`场景 ${s.id}`, `Scene ${s.id}`), o: s.o_counter || 0, plays: s.play_count || 0,
@@ -3057,10 +3139,18 @@
     return next;
   }
   // Seconds watched added onto the stored map, every other key kept.
-  function withWatch(mine, batch) {
+  // 2.16.0: with the same seconds per scene in one write, so the day's
+  // total and its rows never drift apart; either map not parsing stops both.
+  function withWatch(mine, batch, perScene) {
     const stored = parseWatch(mine.watch);
     if (stored === null) throw new Error(tc("已保存的观看时间无法读取，保持原样", "stored watch time could not be read; left as it was"));
-    return { ...mine, watch: JSON.stringify(addWatch(stored, batch)) };
+    const next = { ...mine, watch: JSON.stringify(addWatch(stored, batch)) };
+    if (perScene && Object.keys(perScene).length) {
+      const ss = parseWatch(mine.watchScenes);
+      if (ss === null) throw new Error(tc("已保存的按场景观看时间无法读取，保持原样", "stored watch time per scene could not be read; left as it was"));
+      next.watchScenes = JSON.stringify(addWatchScenes(ss, perScene));
+    }
+    return next;
   }
   // 2.9.0: with the Suite Data plugin installed DATA_KEYS live in its store,
   // where Stash's Settings page cannot roll them back (MAINTENANCE §4.24);
@@ -3076,7 +3166,9 @@
               { id: PLUGIN_ID, input: next });
   }
   let sdNote = "";                     // Suite Data's notice, on the Actions tab
-  const SD = suiteData({ id: PLUGIN_ID, keys: DATA_KEYS, unmirrored: ["dupLog"], gql, label: "Insights", readConfig: readOwnConfig, writeConfig: writeOwnConfig,
+  // watchScenes grows by a few scenes a day: kept out of the config's copy
+  // like the merge log (the day totals in `watch` are still copied)
+  const SD = suiteData({ id: PLUGIN_ID, keys: DATA_KEYS, unmirrored: ["dupLog", "watchScenes"], gql, label: "Insights", readConfig: readOwnConfig, writeConfig: writeOwnConfig,
                          notify: (t) => { sdNote = t; } });
   function updateConfig(fn) {
     let seen = null;
@@ -3113,7 +3205,10 @@
 
   const TAB = Math.random().toString(36).slice(2, 10);
   const PENDING = `insightsI18nWatch:${TAB}`;
-  let pending = {};
+  // 2.16.0: the same seconds per scene, `{day: {id: [seconds, first ms]}}`,
+  // under their own key so a tab still on 2.15 never reads this shape
+  const PENDING_S = `insightsI18nWatchS:${TAB}`;
+  let pending = {}, pendingS = {};
 
   function mainVideo() {
     if (!/^\/scenes\/\d+/.test(location.pathname)) return null;
@@ -3123,15 +3218,22 @@
   function trackTick() {
     const v = mainVideo();
     if (!v || v.paused || v.ended || v.readyState < 3 || v.playbackRate === 0) return;
-    const k = dayKey(Date.now());
+    const now = Date.now(), k = dayKey(now);
     pending[k] = (pending[k] || 0) + 1;
-    try { localStorage.setItem(PENDING, JSON.stringify(pending)); } catch (_) {}
+    const id = (/^\/scenes\/(\d+)/.exec(location.pathname) || [])[1];
+    if (id) {
+      const d = pendingS[k] || (pendingS[k] = {});
+      const was = d[id] || [0, now];
+      d[id] = [was[0] + 1, was[1]];
+    }
+    try { localStorage.setItem(PENDING, JSON.stringify(pending)); localStorage.setItem(PENDING_S, JSON.stringify(pendingS)); } catch (_) {}
   }
 
   // Sends this tab's seconds, and any left by tabs that closed before they
   // could (their keys are claimed by deleting them first).
   async function flushWatch() {
     const batch = {};
+    let batchS = {};
     const take = (key) => {
       try {
         const v = JSON.parse(localStorage.getItem(key) || "{}");
@@ -3139,21 +3241,30 @@
         localStorage.removeItem(key);
       } catch (_) {}
     };
-    take(PENDING);
-    pending = {};
+    const takeS = (key) => {
+      try {
+        const v = JSON.parse(localStorage.getItem(key) || "{}");
+        if (v && typeof v === "object") batchS = addWatchScenes(batchS, v);
+        localStorage.removeItem(key);
+      } catch (_) {}
+    };
+    take(PENDING); takeS(PENDING_S);
+    pending = {}; pendingS = {};
     try {
       for (let i = localStorage.length - 1; i >= 0; i--) {
         const key = localStorage.key(i);
         if (key && key.startsWith("insightsI18nWatch:") && key !== PENDING && orphan(key)) take(key);
+        else if (key && key.startsWith("insightsI18nWatchS:") && key !== PENDING_S && orphan(key)) takeS(key);
       }
     } catch (_) {}
-    if (!Object.keys(batch).length) return;
+    if (!Object.keys(batch).length && !Object.keys(batchS).length) return;
     try {
-      await updateConfig((mine) => withWatch(mine, batch));
+      await updateConfig((mine) => withWatch(mine, batch, batchS));
     } catch (e) {
       // Put it back for the next try rather than lose it.
       for (const [k, n] of Object.entries(batch)) pending[k] = (pending[k] || 0) + n;
-      try { localStorage.setItem(PENDING, JSON.stringify(pending)); } catch (_) {}
+      pendingS = addWatchScenes(pendingS, batchS);
+      try { localStorage.setItem(PENDING, JSON.stringify(pending)); localStorage.setItem(PENDING_S, JSON.stringify(pendingS)); } catch (_) {}
     }
   }
 
@@ -3548,8 +3659,17 @@
       const h = RAMP_HUE[k], steps = fx ? RAMP_STEPS[k] : [m(t.ui, t[h + "-d"], 0.3), m(t.ui, t[h + "-d"], 0.65), t[h + "-d"], t[h], t[h + "-l"]];
       steps.forEach((c, i) => { v[k + (i + 1)] = c; });
     });
+    // 2.16.1 (design audit): muted text on a raised card read 3.8:1 at tx2 (2.7 at tx2b) on the
+    // gradient's top; inside cards it is this one: Flexoki's grey #9F9D96 (5.1:1 on the raise), or tx2
+    // fitted to 4.5:1 against the raise, the card and ui2 in another theme. With see-through panels on
+    // the suite has lifted tx2 for the picture behind already, so that one is kept. The suite token is unchanged.
+    v["tx2r"] = insGlassOn() ? "var(--sx-tx2)" : fx ? "#9F9D96" : X.fit(t.tx2, [t.raise, t.ui, t.ui2], 4.5, X.contrast(t.bg, "#FFFFFF") > X.contrast(t.bg, "#000000"));
     return "#insights, #ins-tip { " + Object.keys(v).map((k) => "--ins-" + k + ": " + v[k] + ";").join(" ") + " }";
   } });
+  // see-through panels on (MAINTENANCE 4.25c); the theme writes its CSS again when either changes
+  function insGlassOn() {
+    try { const h = document.documentElement, a = h.getAttribute("data-sx-glass"), g = a != null && a !== "" ? a : getComputedStyle(h).getPropertyValue("--sx-glass"); return parseFloat(g) > 0; } catch (_) { return false; }
+  }
 
   function injectStyles() {
     if (document.getElementById("insights-styles")) return;
@@ -3557,7 +3677,9 @@
     const s = document.createElement("style");
     s.id = "insights-styles";
     s.textContent = `
-#insights { --bg: var(--sx-bg); --bg2: var(--sx-bg2); --ui: var(--sx-ui); --ui2: var(--sx-ui2); --ui3: var(--sx-ui3); --tx3: var(--sx-tx3); --tx2b: var(--sx-tx2b);
+#insights { --bg: var(--sx-bg); --bg2: var(--sx-bg2); --ui: var(--sx-ui); --ui2: var(--sx-ui2); --ui3: var(--sx-ui3); --tx3: var(--sx-tx3);
+  /* 2.16.1 (design audit): tx2b (#6F6E69) is 3.7:1 on the slab and 2.7 on a card, so the small capitals labels take tx2 */
+  --tx2b: var(--sx-tx2);
   --tx2: var(--sx-tx2); --tx1b: var(--sx-tx1b); --tx: var(--sx-tx); --hi: var(--sx-hi);
   --re: var(--sx-re); --or: var(--sx-or); --ye: var(--sx-ye); --gr: var(--sx-gr); --cy: var(--sx-cy); --bl: var(--sx-bl); --pu: var(--sx-pu); --ma: var(--sx-ma);
   --up: var(--sx-gr-tx); --down: var(--sx-re-tx); --acc: var(--ma);
@@ -3610,6 +3732,8 @@
 .ins-card { position: relative; background: linear-gradient(180deg, var(--sx-raise) 0, var(--ui) 64px); border: 1px solid var(--sx-line); border-top-color: var(--sx-edge);
   border-radius: 12px; padding: 14px 16px 15px; min-width: 0; margin-bottom: 14px;
   box-shadow: 0 1px 0 rgba(0,0,0,calc(.7*var(--sx-k))), 0 12px 24px -10px rgba(0,0,0,calc(.65*var(--sx-k))); }
+/* 2.16.1 (design audit): muted text inside a raised card at 4.5:1 or more (--ins-tx2r, THEME's extra) */
+.ins-card { --tx2: var(--ins-tx2r); --tx2b: var(--ins-tx2r); --sx-tx2: var(--ins-tx2r); }
 .ins-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; margin-bottom: 14px; }
 .ins-grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; margin-bottom: 14px; }
 .ins-grid > .ins-card, .ins-grid3 > .ins-card, .ins-grid > div > .ins-card:last-child { margin-bottom: 0; }
@@ -3625,7 +3749,8 @@
 .ins-empty { color: var(--tx2); padding: 10px 0; }
 
 .ins-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 22px; align-items: center; padding: 20px 22px; }
-.ins-hero .k { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; letter-spacing: .08em; color: var(--c, var(--acc)); }
+/* 2.16.1 (design audit): the label in the hue's text step (--ck); blue 400 was 3.6:1 on the card */
+.ins-hero .k { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; letter-spacing: .08em; color: var(--ck, var(--c, var(--acc))); }
 .ins-hero .big { font-size: 40px; font-weight: 700; line-height: 1.05; margin: 6px 0 6px; color: var(--hi); letter-spacing: -.02em; }
 .ins-hero .s { color: var(--tx1b); line-height: 1.55; max-width: 720px; }
 .ins-hero .s b { color: var(--hi); font-weight: 600; }
@@ -3646,6 +3771,10 @@
   box-shadow: inset 0 2px 5px rgba(0,0,0,calc(.5*var(--sx-k))); }
 .ins-chip { background: var(--bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--ui2); color: var(--tx1b); border-radius: 8px;
   padding: 3px 10px; font-size: 12px; cursor: pointer; }
+/* 2.16.1 (design audit): chips, pills, links and the tick boxes were 16-22px tall; a 24px hit area, the look unchanged */
+.ins-chip, .ins-pill, .ins-go { position: relative; }
+.ins-chip::before, .ins-pill::before, .ins-go::before, .ins-bx::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 26px; transform: translateY(-50%); }
+.ins-bx::before { left: -5px; right: -5px; }
 .ins-chip:hover { color: var(--hi); }
 .ins-chip.on { color: var(--hi); background: color-mix(in srgb, var(--c, var(--acc)) 22%, var(--ui2)); border-color: color-mix(in srgb, var(--c, var(--acc)) 50%, transparent);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.08); }
@@ -3663,12 +3792,13 @@
   box-shadow: inset 0 1px 0 rgba(255,255,255,.22), inset 0 -6px 10px -6px rgba(0,0,0,calc(.35*var(--sx-k))); transition: filter .12s; }
 .ins-bar.zero i { background: var(--ui3); box-shadow: none; }
 .ins-bar.hi i { background: var(--sx-ma-l); background: color-mix(in srgb, var(--c, var(--acc)) 55%, var(--sx-paper)); }
-.ins-bar.click { cursor: pointer; } .ins-bar.click:hover i { filter: brightness(1.22); }
-.ins-bar em { font-style: normal; font-size: 10.5px; color: var(--tx1b); margin-bottom: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; line-height: 1; }
+/* 2.16.1 (design audit): a click bar is at least 24px tall (a zero bar was 5px); its fill stays at the bottom */
+.ins-bar.click { cursor: pointer; min-height: 24px; } .ins-bar.click:hover i { filter: brightness(1.22); }
+.ins-bar em { font-style: normal; font-size: 11.5px; color: var(--tx1b); margin-bottom: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; line-height: 1; }
 .ins-bar.zero em { color: var(--tx2); }
 .ins-bar.future i { background: transparent; } .ins-bar.future em { visibility: hidden; }
 .ins-xl { display: flex; gap: 3px; margin-top: 5px; }
-.ins-xl span { flex: 1; min-width: 0; text-align: center; font-size: 10.5px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: clip; }
+.ins-xl span { flex: 1; min-width: 0; text-align: center; font-size: 11.5px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: clip; }
 .ins-chart.dense .ins-bar em { writing-mode: vertical-rl; transform: rotate(180deg); margin-bottom: 4px; font-size: 10px; }
 .ins-chart.dense .ins-xl span { writing-mode: vertical-rl; transform: rotate(180deg); height: 34px; text-align: right; font-size: 10px; overflow: visible; }
 
@@ -3680,7 +3810,7 @@
 .ins-row .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 7px; min-width: 0; }
 .ins-row .l span { overflow: hidden; text-overflow: ellipsis; }
 .ins-row .v { text-align: right; color: var(--tx); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ins-row .v small { color: var(--tx2); font-size: 11px; margin-left: 4px; }
+.ins-row .v small { color: var(--tx2); font-size: 11.5px; margin-left: 4px; }
 .ins-trk { height: 9px; border-radius: 5px; background: var(--bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; }
 .ins-trk i { display: block; height: 100%; border-radius: 5px; background: var(--c, var(--acc)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
 .ins-dual { display: flex; flex-direction: column; gap: 3px; }
@@ -3689,15 +3819,17 @@
 /* the Files tab reads like a console */
 .ins-con { font-family: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
 .ins-con .ins-row { font-size: 12px; min-height: 26px; }
-.ins-con .hd { display: flex; justify-content: space-between; color: var(--tx2b); letter-spacing: .08em; font-size: 11px; margin-bottom: 4px; text-transform: uppercase; }
+.ins-con .hd { display: flex; justify-content: space-between; color: var(--tx2b); letter-spacing: .08em; font-size: 11.5px; margin-bottom: 4px; text-transform: uppercase; }
 .ins-con table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .ins-con th, .ins-con td { padding: 4px 6px; text-align: right; font-weight: 400; white-space: nowrap; }
-.ins-con th { color: var(--tx2b); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
+.ins-con th { color: var(--tx2b); font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; }
 .ins-con td:first-child, .ins-con th:first-child { text-align: left; }
 .ins-con tr + tr td { border-top: 1px solid var(--ins-div1); }
 .ins-con tr.click { cursor: pointer; } .ins-con tr.click:hover td { background: rgba(255,255,255,.03); }
 .ins-strip { display: flex; flex-wrap: wrap; gap: 8px 26px; margin-bottom: 14px; padding: 12px 16px; }
-.ins-strip span { color: var(--tx2b); margin-right: 6px; letter-spacing: .06em; font-size: 11px; text-transform: uppercase; }
+/* 2.16.1 (design audit): its clickable items were 19px tall; every item 24px and centred, so the line stays even */
+.ins-strip > * { min-height: 24px; display: inline-flex; align-items: center; }
+.ins-strip span { color: var(--tx2b); margin-right: 6px; letter-spacing: .06em; font-size: 11.5px; text-transform: uppercase; }
 .ins-strip b { color: var(--hi); font-weight: 500; }
 #insights [tabindex="0"]:focus-visible, #insights button:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 2px; border-radius: 6px; }
 .ins-strip .warn b { color: var(--sx-ye-tx); }
@@ -3719,44 +3851,48 @@
 .ins-lift { display: inline-block; min-width: 48px; text-align: center; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .ins-lift.up { background: var(--ins-up-bg); color: var(--up); } .ins-lift.down { background: var(--ins-down-bg); color: var(--down); }
 .ins-lift.even { background: var(--ui2); color: var(--tx1b); }
+/* 2.16.1: too few to tell, a plain word in the lift column */
+.ins-lift.few { background: none; color: var(--tx2); font-weight: 400; }
 .ins-pulls { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .ins-pull { padding: 10px 12px; cursor: pointer; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; }
 .ins-pull:hover { border-bottom-color: var(--tx3); }
-.ins-pull .k { color: var(--tx2b); font-size: 11px; text-transform: uppercase; letter-spacing: .07em; grid-column: 1 / -1; }
+.ins-pull .k { color: var(--tx2b); font-size: 11.5px; text-transform: uppercase; letter-spacing: .07em; grid-column: 1 / -1; }
 .ins-pull .n { font-size: 14px; font-weight: 600; color: var(--hi); display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ins-pull .d { color: var(--tx2); font-size: 12px; grid-column: 1 / -1; }
 .ins-dims { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; align-items: center; }
 .ins-gchips { margin: 0 0 10px; }
-.ins-dims .g { color: var(--tx2b); font-size: 11px; text-transform: uppercase; letter-spacing: .07em; margin-right: 4px; min-width: 76px; }
+.ins-dims .g { color: var(--tx2b); font-size: 11.5px; text-transform: uppercase; letter-spacing: .07em; margin-right: 4px; min-width: 76px; }
 
 .ins-cal { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 1fr); gap: 3px; }
 .ins-cal i { display: block; aspect-ratio: 1; border-radius: 3px; background: var(--h0); cursor: pointer; }
 .ins-cal i.f { background: transparent; cursor: default; }
 .ins-cal i.today { outline: 1.5px solid var(--hi); outline-offset: -1.5px; }
 .ins-cal i:hover:not(.f) { outline: 1.5px solid var(--sx-bl-l); outline-offset: -1.5px; }
-.ins-calm { display: grid; gap: 3px; font-size: 10.5px; color: var(--tx2); margin-bottom: 4px; }
+.ins-calm { display: grid; gap: 3px; font-size: 11.5px; color: var(--tx2); margin-bottom: 4px; }
 .ins-calm span { white-space: nowrap; overflow: visible; }
 /* 2.15.3 (IN3, audit 2026-11-10): wide things scroll inside their own box on a phone, never the page */
 .ins-scroll { overflow-x: auto; scrollbar-width: thin; }
 .ins-well.ins-con { overflow-x: auto; }
 .ins-gw { position: relative; }
-.ins-gl { position: absolute; font-size: 11px; line-height: 1; color: var(--sx-tx2); white-space: nowrap; pointer-events: none; }
+.ins-gl { position: absolute; font-size: 11.5px; line-height: 1; color: var(--sx-tx2); white-space: nowrap; pointer-events: none; }
 .ins-calm b { color: var(--tx); font-weight: 600; margin-left: 3px; }
-.ins-legend { display: flex; align-items: center; gap: 3px; font-size: 11px; color: var(--tx2); }
+.ins-legend { display: flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--tx2); }
 .ins-legend i { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
-.ins-hm { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)) 34px; gap: 2px; align-items: center; font-size: 10px; color: var(--tx2); }
+.ins-hm { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)) 34px; gap: 2px; align-items: center; font-size: 11.5px; color: var(--tx2); }
 .ins-hm i { display: block; height: 16px; border-radius: 3px; background: var(--h0); }
 .ins-hm .t { text-align: right; color: var(--tx); font-variant-numeric: tabular-nums; }
 .ins-hm .c { text-align: center; color: var(--tx1b); font-variant-numeric: tabular-nums; }
 .ins-day { position: relative; height: 36px; margin: 10px 0 4px; }
 .ins-day .axis { position: absolute; left: 0; right: 0; top: 16px; height: 4px; border-radius: 2px; background: var(--bg2); box-shadow: inset 0 1px 1px rgba(0,0,0,calc(.6*var(--sx-k))); }
 .ins-day .dot { position: absolute; top: 10px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; border: 2px solid var(--ui); cursor: pointer; }
+/* 2.16.1 (design audit): a 24px hit area round each 12-16px dot */
+.ins-day .dot::before { content: ""; position: absolute; left: 50%; top: 50%; width: 24px; height: 24px; transform: translate(-50%, -50%); border-radius: 50%; }
 .ins-day .dot.o { background: var(--o); } .ins-day .dot.p { background: var(--cy); width: 12px; height: 12px; top: 12px; margin-left: -6px; }
-.ins-hours { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--tx2); }
+.ins-hours { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--tx2); }
 .ins-stats { display: flex; gap: 22px; flex-wrap: wrap; margin: 6px 0 0 38px; }
 .ins-stats span { color: var(--tx2); font-size: 12px; } .ins-stats b { display: block; color: var(--hi); font-size: 19px; font-weight: 700; }
 .ins-week { display: flex; align-items: flex-end; gap: 6px; height: 112px; }
-.ins-week div { width: 26px; text-align: center; font-size: 11px; color: var(--tx2); display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
+.ins-week div { width: 26px; text-align: center; font-size: 11.5px; color: var(--tx2); display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
 .ins-week i { display: block; border-radius: 5px; background: var(--c, var(--ma)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); margin: 3px 0 4px; }
 .ins-week i.z { background: var(--ui3); box-shadow: none; }
 .ins-week b { color: var(--hi); font-weight: 600; }
@@ -3765,11 +3901,11 @@
 .ins-ring svg { position: absolute; inset: 0; }
 .ins-ring .mid { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .ins-ring .mid b { font-size: 26px; color: var(--hi); line-height: 1.05; }
-.ins-ring .mid span { font-size: 11px; color: var(--tx2); }
+.ins-ring .mid span { font-size: 11.5px; color: var(--tx2); }
 .ins-notable { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .ins-nb { margin: 0; padding: 11px 13px; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 2px 10px; align-items: center; }
 .ins-nb .ins-sq { grid-row: span 3; align-self: start; }
-.ins-nb .l { font-size: 11px; color: var(--tx2); text-transform: uppercase; letter-spacing: .06em; }
+.ins-nb .l { font-size: 11.5px; color: var(--tx2); text-transform: uppercase; letter-spacing: .06em; }
 .ins-nb .v { font-size: 17px; font-weight: 700; color: var(--hi); }
 .ins-nb .s { font-size: 12px; color: var(--tx1b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ins-tm { display: flex; flex-wrap: wrap; gap: 4px; height: 168px; align-content: stretch; }
@@ -3790,7 +3926,7 @@
 .ins-go .ins-ic { width: 13px; height: 13px; }
 .ins-go:hover { color: var(--sx-bl-tx); }
 .ins-cc { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 18px; padding: 0 4px; border-radius: 3px;
-  background: var(--ui3); color: var(--tx); font-size: 10px; font-weight: 700; letter-spacing: .05em; flex: none; }
+  background: var(--ui3); color: var(--tx); font-size: 11.5px; font-weight: 700; letter-spacing: .05em; flex: none; }
 /* Stash positions .fi absolutely inside its own cards; ours sit in the text */
 .ins-flag { position: static !important; display: inline-block !important; width: 22px !important; height: 16px !important; margin: 0 !important;
   line-height: 16px; border-radius: 3px; flex: none; background-size: cover !important; filter: none !important;
@@ -3805,7 +3941,7 @@
 /* 2.2 What works: a sidebar of dimensions, rows with a bar centred on 1x */
 .ins-ww { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 16px; align-items: start; }
 .ins-side { display: flex; flex-direction: column; gap: 1px; position: sticky; top: 60px; }
-.ins-side .h { font-size: 10.5px; color: var(--tx2b); letter-spacing: .09em; margin: 8px 8px 4px; }
+.ins-side .h { font-size: 11.5px; color: var(--tx2b); letter-spacing: .09em; margin: 8px 8px 4px; }
 .ins-side .h:first-child { margin-top: 0; }
 .ins-side-b { text-align: left; background: none; border: 0; color: var(--tx1b); padding: 5px 10px; border-radius: 7px; cursor: pointer; font-size: 13px; }
 .ins-side-b:hover { color: var(--hi); background: rgba(255,255,255,.03); }
@@ -3814,14 +3950,14 @@
 .ins-lr { display: grid; grid-template-columns: 26px minmax(110px, 210px) minmax(140px, 1fr) 170px 52px; gap: 12px; align-items: center;
   min-height: 32px; padding: 2px 8px; border-radius: 7px; font-size: 13px; }
 .ins-lr.click { cursor: pointer; } .ins-lr.click:hover { background: rgba(255,255,255,.04); }
-.ins-lr .rk { text-align: right; color: var(--tx2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.ins-lr .rk { text-align: right; color: var(--tx2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .ins-lr .l { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .ins-lr .l span { overflow: hidden; text-overflow: ellipsis; }
 .ins-lr .nums { color: var(--tx2); font-size: 12px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ins-lr.top { background: color-mix(in srgb, var(--gr) 12%, transparent); box-shadow: inset 3px 0 0 var(--gr); }
 .ins-lr.top .rk { color: var(--up); font-weight: 700; }
 .ins-lr.top .l { color: var(--hi); font-weight: 600; }
-.ins-lr.ins-axis { min-height: 22px; font-size: 11px; color: var(--tx2b); }
+.ins-lr.ins-axis { min-height: 22px; font-size: 11.5px; color: var(--tx2b); }
 .ins-lr.ins-axis .l { color: var(--tx2); font-weight: 600; }
 .ins-lr .ax { display: flex; justify-content: space-between; }
 .ins-div { position: relative; height: 10px; border-radius: 5px; background: var(--bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); }
@@ -3850,7 +3986,7 @@
 .ins-tog.on i { background: var(--gr); } .ins-tog.on i::after { left: 13px; background: var(--hi); }
 .ins-tog:disabled, .ins-seg button:disabled { opacity: .5; cursor: default; }
 .ins-sum { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; margin-bottom: 10px; font-size: 12px; }
-.ins-sum em { font-style: normal; color: var(--tx2b); letter-spacing: .06em; margin-right: 7px; font-size: 11px; text-transform: uppercase; }
+.ins-sum em { font-style: normal; color: var(--tx2b); letter-spacing: .06em; margin-right: 7px; font-size: 11.5px; text-transform: uppercase; }
 .ins-sum b { color: var(--hi); font-weight: 600; }
 .ins-dups { max-height: 560px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--ui3) transparent; }
 .ins-dg { padding: 6px 0; } .ins-dg + .ins-dg { border-top: 1px solid var(--ins-div1); }
@@ -3862,11 +3998,11 @@
 .ins-cp .v { text-align: right; color: var(--tx2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* 2.13: why this copy goes, and what the merge moves (aligned under the title) */
 .ins-dg .pick, .ins-dg .plan { color: var(--tx2); font-size: 12px; margin: 1px 0 3px 88px; overflow-wrap: anywhere; }
-.ins-dg .pick em { color: var(--tx3); font-style: normal; }
+.ins-dg .pick em { color: var(--tx2); font-style: normal; }
 .ins-dg .plan { color: var(--tx); margin-top: 4px; }
 .ins-dlog { margin-top: 10px; } .ins-dlog > div { font-size: 12px; color: var(--tx2); padding: 4px 0; } .ins-dlog > div + div { border-top: 1px solid var(--ins-div1); }
 @media (max-width: 575.98px) { .ins-dg .pick, .ins-dg .plan { margin-left: 30px; } }
-.ins-k { display: inline-block; min-width: 54px; text-align: center; font-size: 10px; font-weight: 700; letter-spacing: .05em; padding: 1px 6px; border-radius: 6px; margin-right: 8px; }
+.ins-k { display: inline-block; min-width: 54px; text-align: center; font-size: 11.5px; font-weight: 700; letter-spacing: .05em; padding: 1px 6px; border-radius: 6px; margin-right: 8px; }
 .ins-k.keep { background: var(--ins-up-bg); color: var(--up); } .ins-k.del { background: var(--ins-down-bg); color: var(--down); } .ins-k.look { background: var(--ins-warn-bg); color: var(--ye); }
 .ins-bx { width: 16px; height: 16px; border-radius: 5px; border: 1px solid var(--tx3); background: var(--bg2); cursor: pointer; padding: 0; position: relative;
   box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); }
@@ -3874,9 +4010,10 @@
 .ins-bx.on::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid var(--sx-bg); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .ins-bx:disabled { cursor: default; opacity: .6; }
 .ins-btns { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; align-items: center; margin-top: 12px; }
-.ins-btn.danger { background: linear-gradient(180deg, var(--sx-re), var(--sx-re-d)); color: var(--sx-on); font-weight: 600; border-top-color: var(--sx-re-tx); }
+/* 2.16.1 (design audit): red 300 to 400, 4.9:1 or more under the text; red 600 at the bottom was 3.0:1 */
+.ins-btn.danger { background: linear-gradient(180deg, var(--sx-re-tx), var(--sx-re)); color: var(--sx-on); font-weight: 600; border-top-color: var(--sx-re-tx); }
 .ins-btn.danger:hover { color: var(--sx-on); filter: brightness(1.08); }
-.ins-btn.danger.armed { background: linear-gradient(180deg, var(--sx-re-tx), var(--sx-re)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--re) 35%, transparent), 0 1px 2px rgba(0,0,0,calc(.5*var(--sx-k))); }
+.ins-btn.danger.armed { background: var(--sx-re-tx); box-shadow: 0 0 0 3px color-mix(in srgb, var(--re) 35%, transparent), 0 1px 2px rgba(0,0,0,calc(.5*var(--sx-k))); }
 .ins-btn:disabled { opacity: .45; cursor: default; filter: none; }
 .ins-run { display: flex; align-items: center; gap: 12px; margin-top: 12px; font-size: 12px; color: var(--tx1b); }
 .ins-run .bar { flex: 0 0 220px; height: 8px; border-radius: 4px; background: var(--bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; }
@@ -3893,7 +4030,7 @@
 @media (max-width: 900px) { .ins-ww { grid-template-columns: minmax(0, 1fr); } .ins-side { position: static; flex-direction: row; flex-wrap: wrap; gap: 4px; }
   .ins-side .h { width: 100%; } .ins-lr { grid-template-columns: 22px minmax(90px, 140px) minmax(80px, 1fr) 48px; } .ins-lr .nums { display: none; }
   .ins-sr { grid-template-columns: minmax(90px, 150px) minmax(0, 1fr) 70px; } .ins-sr .p, .ins-sr .n { display: none; } }
-.ins-foot { color: var(--tx2); font-size: 11px; text-align: center; padding: 4px 0 8px; }
+.ins-foot { color: var(--tx2); font-size: 12px; text-align: center; padding: 4px 0 8px; }
 #ins-tip { position: fixed; z-index: 2000; pointer-events: none; background: var(--sx-bg2); border: 1px solid var(--sx-ui3); color: var(--sx-hi);
   border-radius: 8px; padding: 7px 10px; font-size: 12px; line-height: 1.5; max-width: 320px; box-shadow: 0 10px 28px rgba(0,0,0,calc(.6*var(--sx-k)));
   display: none; white-space: pre-line; }
@@ -3910,7 +4047,8 @@
   .ins-tab { flex: 0 0 auto; padding: 6px 10px; white-space: nowrap; }
   .ins-calin { min-width: 600px; } .ins-scroll > .ins-hm { min-width: 520px; } .ins-gw { min-width: 520px; } }
 /* 2.8: Library to-do, the toolkits' hub at the top of Actions */
-.ins-pri { background: linear-gradient(180deg, var(--sx-gr), var(--sx-gr-d)); color: var(--sx-on); font-weight: 600; border-top-color: var(--sx-gr-tx); }
+/* 2.16.1 (design audit): the flat accent, 6.1:1 under dark text; the gradient's 600 bottom was 4.2 */
+.ins-pri { background: var(--sx-gr); color: var(--sx-on); font-weight: 600; border-top-color: var(--sx-gr-tx); }
 .ins-pri:hover { color: var(--sx-on); filter: brightness(1.08); }
 .ins-hub { margin-bottom: 14px; }
 .ins-hub0 { margin: -4px 0 12px; } .ins-hub0 .ins-note { margin-top: 0; }
@@ -3927,6 +4065,28 @@
 .ins-hqr b { color: var(--tx); font-weight: 500; }
 .ins-hqr.running span:first-of-type { color: var(--sx-cy-tx); } .ins-hqr.done span { color: var(--up); } .ins-hqr.error span, .ins-hqr.lost span { color: var(--down); }
 .ins-hubgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+/* 2.17.0: Insights keeps its own scroll (render, drawHub); the browser's anchoring would add to it */
+#insights { overflow-anchor: none; }
+.ins-hublist { padding: 2px 12px; }
+.ins-hublist .ins-hk { padding: 6px 0; }
+.ins-hublist .ins-hk + .ins-hk { border-top: 1px solid var(--ins-div1); }
+.ins-hublist .ins-hkh { margin-bottom: 0; }
+.ins-hrow { display: flex; align-items: center; gap: 10px; flex: 0 1 auto; min-width: 0; background: none; border: 0; padding: 4px 6px 4px 0; color: inherit;
+  font: inherit; cursor: pointer; border-radius: 6px; text-align: left; }
+.ins-hrow:hover b { color: var(--hi); text-decoration: underline; text-underline-offset: 3px; }
+.ins-hchev { display: inline-flex; color: var(--tx3); transition: transform .15s; }
+.ins-hrow[aria-expanded="true"] .ins-hchev { transform: rotate(90deg); color: var(--tx2); }
+.ins-hrcs { display: inline-flex; align-items: center; gap: 12px; margin-left: 6px; }
+.ins-hrc { display: inline-flex; align-items: center; gap: 5px; color: var(--c); font-weight: 700; font-variant-numeric: tabular-nums; }
+.ins-hrc i { width: 7px; height: 7px; border-radius: 2px; background: var(--c); }
+.ins-hrc.info { color: var(--tx1b); } .ins-hrc.info i { background: var(--tx3); }
+.ins-hrs { color: var(--tx2); font-size: 12px; font-weight: 400; display: inline-flex; align-items: center; gap: 5px; }
+.ins-hrs.ok { color: var(--up); } .ins-hrs.err { color: var(--down); }
+.ins-hublist .ins-hkw { text-align: right; }
+.ins-hkb { padding: 4px 0 4px 30px; }
+.ins-dupscan { color: var(--sx-cy-tx); }
+.ins-dupskip { max-height: 220px; overflow: auto; }
+.ins-dg .why.skip { color: var(--down); }
 .ins-hk { padding: 10px 12px 8px; display: flex; flex-direction: column; min-width: 0; }
 .ins-hk.loading { opacity: .75; }
 .ins-hkh { display: flex; align-items: baseline; gap: 10px; margin-bottom: 6px; }
@@ -3970,7 +4130,7 @@
 .ins-hchk { display: inline-flex; font-style: normal; } .ins-hchk .ins-ic { width: 13px; height: 13px; }
 .ins-hchip.on .ins-hchk { color: var(--c); }
 .ins-hchip.busy { cursor: default; border-style: dashed; border-color: var(--ui3); }
-.ins-hchip em { font-style: normal; font-size: 11px; color: var(--sx-cy-tx); }
+.ins-hchip em { font-style: normal; font-size: 11.5px; color: var(--sx-cy-tx); }
 .ins-hchip:disabled:not(.busy) { opacity: .6; cursor: default; }
 .ins-hpq { display: inline-flex; gap: 4px; margin-left: 4px; }
 .ins-hlink { background: none; border: 0; color: var(--sx-bl-tx); font-size: 12px; padding: 8px 6px; cursor: pointer; border-radius: 6px; }
@@ -3978,6 +4138,7 @@
 .ins-hpn { margin: 2px 0 12px; }
 @media (max-width: 575.98px) {
   .ins-hubgrid { grid-template-columns: minmax(0, 1fr); }
+  .ins-hublist { padding: 2px 8px; } .ins-hkb { padding-left: 0; } .ins-hrcs { gap: 8px; }
   .ins-hubs { width: 100%; } .ins-hubs .ins-btn { flex: 1; justify-content: center; }
   .ins-hki { grid-template-columns: 58px minmax(0, 1fr) auto; gap: 8px; } .ins-hki.run .ins-hka { grid-column: 2 / -1; justify-content: flex-start; }
   .ins-hkn { font-size: 16px; } .ins-hkh { flex-wrap: wrap; row-gap: 0; }
@@ -4070,7 +4231,7 @@
   // A card: icon badge in the card's colour, title, controls on the right.
   function card(o, body) {
     return `<section class="ins-card ${o.cls || ""}" ${o.id ? `id="${o.id}"` : ""} style="--c:var(--${o.c || "acc"})">
-      <div class="ins-ch"><span class="ins-badge">${ic(o.icon || "list")}</span><b>${o.title}</b>${o.right ? `<span class="r">${o.right}</span>` : ""}</div>
+      <div class="ins-ch"><span class="ins-badge">${ic(o.icon || "list")}</span><b role="heading" aria-level="3">${o.title}</b>${o.right ? `<span class="r">${o.right}</span>` : ""}</div>
       ${o.sub ? `<div class="ins-sub">${o.sub}</div>` : ""}${body}</section>`;
   }
   // `more`: further attributes, already escaped (the Movies tab's data-mvtab).
@@ -4197,7 +4358,7 @@
 
   const app = {
     set: cachedSettings(),
-    root: null, data: null, model: null, watch: {}, config: {}, loading: false, error: "", progress: "",
+    root: null, data: null, model: null, watch: {}, watchScenes: {}, config: {}, loading: false, error: "", progress: "",
     syncing: "", syncNote: "", lockdown: null, slideshow: null, ostats: null, tab: firstTab,
     // the Movies tab: its last read (cached like the library), and choices
     mv: { data: null, busy: false, err: "", sig: "", rank: prefs().mrank || "plays", more: false, gapsAll: false },
@@ -4216,12 +4377,13 @@
   // refresh starts it over (the scan would describe the old library).
   function freshActs() {
     return { dups: null, state: "idle", err: "", mode: "best", merge: true, showLog: false, sharp: true, ticks: new Map(), armed: false,
-             run: null, showAll: false, scanned: 0, msg: "", tagMsg: "", phashMsg: "", msgErr: false, tagErr: false, phashErr: false };
+             run: null, showAll: false, scanned: 0, msg: "", tagMsg: "", phashMsg: "", msgErr: false, tagErr: false, phashErr: false,
+             skipped: new Map(), started: 0, elTimer: 0, fromCache: false, cacheTried: false };
   }
 
   // `set.hideO`: the You tab's activity (`act`) is plays instead of O's,
   // and the Lockdown layer is left out (its runs are built around O's).
-  function buildModel(data, watch, lockdown, set = {}) {
+  function buildModel(data, watch, lockdown, set = {}, watchScenes = {}) {
     const now = Date.now();
     const scenes = data.scenes;
     const perfById = new Map(data.performers.map((p) => [p.id, p]));
@@ -4240,7 +4402,7 @@
         : { events, undated, byDay, st, record, cal: calendar(byDay, now), wh: weekdayHour(events) },
       people: performerTable(scenes, perfById, now), top: topScenes(scenes, now), lib: library(scenes),
       ratings: ratingBands(scenes), backlog: backlog(scenes, now, set.hideO), traits: new Map(),
-      watchByDay: new Map(Object.entries(watch || {})), watch: watch || {}, lockdown: set.hideO ? null : lockdownModel(lockdown, now),
+      watchByDay: new Map(Object.entries(watch || {})), watch: watch || {}, watchScenes: watchScenes || {}, lockdown: set.hideO ? null : lockdownModel(lockdown, now),
       // The rest is worked out the first time a tab needs it.
       get: (k, fn) => { if (!memo.has(k)) memo.set(k, fn()); return memo.get(k); },
     };
@@ -4331,8 +4493,12 @@
   // its data- attributes (focusKey) and focused.
   function render() {
     const mark = app.root ? focusMark(app.root) : null;
+    const y = window.scrollY, tab = app.root ? app.root.dataset.tab : "";
     renderAll();
     focusBack(app.root, mark);
+    // 2.17.0 (user: removing duplicates "keeps making the page stick up"):
+    // a redraw of the same tab leaves the page where it was
+    if (app.root && app.root.dataset.tab === tab && Math.abs(window.scrollY - y) > 1) window.scrollTo(window.scrollX, y);
   }
   function focusMark(root) {
     const a = document.activeElement;
@@ -4354,17 +4520,22 @@
     const tab = shownTab();
     root.dataset.tab = tab;
     root.innerHTML = `
-      <div class="ins-head"><span class="ins-title">${ic("spark")}Insights</span>
+      <div class="ins-head"><span class="ins-title" role="heading" aria-level="2">${ic("spark")}Insights</span>
         <div class="ins-meta"><span class="ins-upd${app.syncing ? " busy" : ""}">${esc(metaText())}</span>
           ${dataButton()}<button class="ins-btn" data-act="refresh" data-tip="${tc("重新读取媒体库", "Read the library again")}">${ic("refresh")} ${tc("重新读取", "Read again")}</button></div>
         <div class="ins-tabs" role="tablist" aria-label="Insights">${tabsShown().map((t) => `<button class="ins-tab${tab === t[0] ? " on" : ""}" role="tab" aria-selected="${tab === t[0] ? "true" : "false"}" style="--tc:var(--${t[3]})" data-tab="${t[0]}">${ic(t[2])}${tabLabel(t)}</button>`).join("")}</div></div>
       <div class="ins-body"></div>
       <div class="ins-foot">${tc("每根条形、每一行和每个磁贴都会在 Stash 中打开对应的列表。全部在你的浏览器中算出来；数据不会外传。", "Every bar, row and tile opens the matching list in Stash. Worked out in your browser; nothing leaves it.")}</div>`;
     const body = root.querySelector(".ins-body");
-    if (app.error) { body.innerHTML = `<div class="ins-error">${tc(`Insights 无法载入你的媒体库：${esc(app.error)}。`, `Insights could not load your library: ${esc(app.error)}.`)} <button class="ins-btn" data-act="refresh">${tc("重试", "Try again")}</button></div>`; return; }
-    if (!app.model) { body.innerHTML = `<div class="ins-progress">${esc(app.progress || tc("正在读取你的媒体库…", "Reading your library…"))}<div class="bar"><i></i></div></div>`; return; }
-    ({ you: renderYou, actions: renderActions, library: renderLibrary, files: renderFiles, health: renderHealth, collection: renderCollection,
+    if (app.error) body.innerHTML = `<div class="ins-error">${tc(`Insights 无法载入你的媒体库：${esc(app.error)}。`, `Insights could not load your library: ${esc(app.error)}.`)} <button class="ins-btn" data-act="refresh">${tc("重试", "Try again")}</button></div>`;
+    else if (!app.model) body.innerHTML = `<div class="ins-progress">${esc(app.progress || tc("正在读取你的媒体库…", "Reading your library…"))}<div class="bar"><i></i></div></div>`;
+    else ({ you: renderYou, actions: renderActions, library: renderLibrary, files: renderFiles, health: renderHealth, collection: renderCollection,
        movies: renderMovies }[tab] || renderYou)(body);
+    // 2.17.0: measured after the body is in. Before it, this read the layout
+    // of a page with an empty body, so the browser clamped the scroll to the
+    // top: every redraw (a tick, each duplicate group removed, the background
+    // read catching up) threw the page up.
+    tabInView(root);
   }
 
   function metaText() {
@@ -4503,13 +4674,19 @@
   }
 
   // Ranked by the O lift, or with "Hide O's" the play lift.
+  // 2.16.1 (design audit): through rankTraits, so a pull needs enough O's (or plays) to tell, the same
+  // small-group size as the list below it, and the list's strength (log lift; `(lift - 1) x sqrt` put a
+  // few scenes at 12x over hundreds at 1.7x, the 2.0 note's very case)
   function strongestPulls(metric) {
-    const lift = (r) => (metric === "plays" ? r.playLift : r.lift);
+    const dims = PERFORMER_TRAITS.concat(SCENE_TRAITS.filter((x) => x.id === "tags" || x.id === "studio"));
+    return pullsOf(dims.map((d) => ({ d, T: traits(d.id) })), metric);
+  }
+  function pullsOf(list, metric) {
     const out = [];
-    for (const d of PERFORMER_TRAITS.concat(SCENE_TRAITS.filter((x) => x.id === "tags" || x.id === "studio"))) {
-      for (const r of traits(d.id).rows) {
-        if (r.small || lift(r) < 1.25 || r.scenes < 8) continue;
-        out.push({ d, r, lift: lift(r), share: metric === "plays" ? r.playShare : r.oShare, score: (lift(r) - 1) * Math.sqrt(r.scenes) });
+    for (const { d, T } of list) {
+      for (const r of rankTraits(T, d.id, metric).rows) {
+        if (!r.sure || r.mLift < 1.25 || r.scenes < 8) continue;
+        out.push({ d, r, lift: r.mLift, share: r.mShare, score: r.score });
       }
     }
     return out.sort((a, b) => b.score - a.score).slice(0, 6);
@@ -4542,7 +4719,9 @@
     // a day
     const day = y.day || dayKey(m.now);
     const ev = dayEvents(m.scenes, day, noO);
-    const dayN = noO ? ev.length : ev.filter((e) => e.o).length, dayScenes = new Set(ev.map((e) => e.scene.id)).size;
+    // 2.16.0: one row per scene with its time watched that day (the tracker's, as the total above it)
+    const drows = dayRows(ev, m.watchScenes[day], m.get("sceneById", () => new Map(m.scenes.map((s) => [s.id, s]))));
+    const dayN = noO ? ev.length : ev.filter((e) => e.o).length, dayScenes = drows.length;
     const isToday = day === dayKey(m.now);
 
     // Lockdown: performers by time watched in their runs (from Lockdown 2.1), then time locked
@@ -4565,7 +4744,7 @@
     const perfSub = (r) => (noO ? plural(r.scenes, "scene") : `${os(r.o)} · ${plural(r.scenes, "scene")}`);
 
     el.innerHTML = importBanner() + `
-      <section class="ins-card ins-hero" style="--c:var(--${W.c})">
+      <section class="ins-card ins-hero" style="--c:var(--${W.c});--ck:var(--otx)">
         <div><div class="k">${ic(W.icon)}${tc("本周", "THIS WEEK")}</div><div class="big">${W.n(wk)}</div>
           <div class="s">${st.current ? tc(`连续 <b>${st.current} 天</b>${st.atRisk ? `，今天再来一次就能续上` : ""}。 `, `A <b>${st.current}-day streak</b>${st.atRisk ? `, and ${W.one} today keeps it going` : ""}. `) : st.daysSinceLast !== null ? tc(`距上次 ${W.word} 已经 ${plural(st.daysSinceLast, "day")}。 `, `${plural(st.daysSinceLast, "day")} since the last ${W.word}. `) : ""}
             ${st.best.len ? tc(`你的最好成绩是 <b>${plural(st.best.len, "day")}</b>。 `, `Your best is <b>${plural(st.best.len, "day")}</b>. `) : ""}${lastWk || wk ? tc(`上周：${W.n(lastWk)}。 `, `Last week: ${W.n(lastWk)}. `) : ""}
@@ -4601,9 +4780,11 @@
           <div class="ins-hours"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div>
           ${ldDay.map((e) => `<div class="ins-li click" data-go="/lockdown"><span class="ins-sq" style="--c:var(--re);width:28px;height:28px">${ic("lock")}</span>
             <div style="min-width:0"><div class="n">Lockdown · ${esc(e.name || "?")}</div><div class="sub">${tc(`${esc(fmtTime(e.at))} 至 ${esc(fmtTime(e.at + (e.ms || 0)))} · ${e.result === "done" ? "成功脱出" : "放弃"}${typeof e.heat === "number" ? ` · 热度 ${Math.round(e.heat * 10) / 10}` : ""}${ldHasWatch(e) && e.watchedMs ? ` · 观看 ${fmtDur(e.watchedMs / 1000)}` : ""}`, `${esc(fmtTime(e.at))} to ${esc(fmtTime(e.at + (e.ms || 0)))} · ${e.result === "done" ? "got out" : "gave up"}${typeof e.heat === "number" ? ` · heat ${Math.round(e.heat * 10) / 10}` : ""}${ldHasWatch(e) && e.watchedMs ? ` · watched ${fmtDur(e.watchedMs / 1000)}` : ""}`)}</div></div></div>`).join("")}
-          <div style="margin-top:8px">${ev.length ? ev.slice(0, 10).map((e) => `<div class="ins-li click" data-go="/scenes/${esc(e.scene.id)}">${thumb(e.scene)}
-            <div style="min-width:0"><div class="n">${esc(e.scene.title)}</div><div class="sub">${esc(fmtTime(e.t))}${e.o ? "" : tc(" · 已播放", " · played")}</div></div>
-            <div class="v">${e.o ? `<span style="color:var(--otx)">${ic("drop")}</span>` : `<span style="color:var(--cy)">${ic("play")}</span>`}</div></div>`).join("") : `<div class="ins-empty">${tc("这一天没有任何记录。", "Nothing recorded on this day.")}</div>`}</div>`)}
+          <div style="margin-top:8px">${drows.length ? drows.slice(0, 10).map((r) => `<div class="ins-li click" data-go="/scenes/${esc(r.scene.id)}">${thumb(r.scene)}
+            <div style="min-width:0"><div class="n">${esc(r.scene.title)}</div><div class="sub">${[r.t !== null ? esc(fmtTime(r.t)) : "", r.o > 1 ? os(r.o) : "",
+              r.secs ? tc(`观看 ${fmtWatched(r.secs)}`, `${fmtWatched(r.secs)} watched`) : r.o ? "" : tc("已播放", "played")].filter(Boolean).join(" · ")}</div></div>
+            <div class="v">${r.o ? `<span style="color:var(--otx)">${ic("drop")}</span>` : `<span style="color:var(--cy)">${ic("play")}</span>`}</div></div>`).join("") +
+            (drows.length > 10 ? `<div class="ins-note">${tc(`另有 ${fmtN(drows.length - 10)} 个场景`, `and ${plural(drows.length - 10, "more scene")}`)}</div>` : "") : `<div class="ins-empty">${tc("这一天没有任何记录。", "Nothing recorded on this day.")}</div>`}</div>`)}
         ${card({ title: tc("节奏", "Rhythm"), icon: "flame", c: "ye" },
           statRow("flame", "or", tc("当前连续", "Current streak"), plural(st.current, "day"), st.atRisk ? `${tc(`今天再来${W.one}就能续上`, `${W.one} today keeps it going`)}` : st.current ? tc("仍在继续", "still going") : st.daysSinceLast !== null ? tc(`距上次 ${W.word} 已经 ${plural(st.daysSinceLast, "day")}`, `${plural(st.daysSinceLast, "day")} since the last ${W.word}`) : "") +
           statRow("trophy", "ye", tc("最长连续", "Best streak"), plural(st.best.len, "day"), st.best.len ? tc(`${fmtDate(st.best.from)} 至 ${fmtDate(st.best.to)}`, `${fmtDate(st.best.from)} to ${fmtDate(st.best.to)}`) : "") +
@@ -4811,7 +4992,7 @@
     const groups = st.group_count ?? st.movie_count;
 
     el.innerHTML = `
-      <section class="ins-card ins-hero" style="--c:var(--or)">
+      <section class="ins-card ins-hero" style="--c:var(--or);--ck:var(--sx-or-tx)">
         <div><div class="k">${ic("film")}${tc("你的媒体库", "YOUR LIBRARY")}</div><div class="big">${plural(L.scenes, "scene")}</div>
           <div class="s">${tc(`<b>${fmtDur(L.secs)}</b> 的视频：连续不停播放的话是 <b>${nonstop(L.secs)}</b>。<b>${fmtBytes(L.size)}</b> 在磁盘上${imgSize ? `，另有 ${fmtBytes(imgSize)} 的图片` : ""}：够装满 <b>${(total / 4e12).toFixed(1)}</b> 块四 TB 硬盘。${L.scenes ? `平均每个场景时长 ${fmtDur(L.secs / Math.max(1, L.scenes - (L.odd || 0)))}，占用 ${fmtBytes(L.size / L.scenes)}。` : ""}`, `<b>${fmtDur(L.secs)}</b> of video: <b>${nonstop(L.secs)}</b> if you watched it nonstop. <b>${fmtBytes(L.size)}</b> on disk${imgSize ? `, plus ${fmtBytes(imgSize)} of images` : ""}: enough to fill <b>${(total / 4e12).toFixed(1)}</b> four-terabyte drives. ${L.scenes ? `The average scene runs ${fmtDur(L.secs / Math.max(1, L.scenes - (L.odd || 0)))} and takes ${fmtBytes(L.size / L.scenes)}.` : ""}`)}</div>
           <div class="ins-legend2">${resSegs.map((x) => `<span data-tip="${esc(x.label)}: ${fmtBytes(x.size)} (${pct(x.size / Math.max(1, total))})"><i style="background:${x.color}"></i>${esc(x.label)} <b style="color:var(--hi);font-weight:600">${fmtBytes(x.size)}</b></span>`).join("")}</div></div>
@@ -4972,15 +5153,18 @@
     const side = (title, list) => `<div class="h">${title}</div>` + list.map((d) =>
       `<button class="ins-side-b${y.dim === d.id ? " on" : ""}" data-set="you.dim=${d.id}">${esc(dimLabel(d))}</button>`).join("");
     const what = wm === "watch" ? tc("观看", "watching") : wm === "plays" ? tc("播放", "plays") : tc("O", "O's");
+    // 2.16.1: a row without enough to tell says "few" where the lift goes (its count in the tooltip), no bar, no tone
+    const few = (r) => (wm === "o" ? os(r.o) : plural(r.plays, "play"));
+    const cw = wm === "o" ? tc("O", "O's") : tc("播放", "plays");
     const rowsHtml = R.rows.slice(0, 60).map((r) => {
       const x = liftPos(r.mLift), w = Math.abs(x) * 50, tone = liftTone(r.mLift), link = traitLink(dim.id, r.value);
-      return `<div class="ins-lr${r.top ? " top" : ""}${link ? " click" : ""}" ${link ? `data-go="${esc(link)}"` : ""}
-        data-tip="${esc(tc(`${traitLabel(dim.id, r.value)}\n${fmtN(r.scenes)} 个场景 · 占库中 ${pct(r.libShare)}\n${noO ? `播放 ${r.plays}× · 占你的 ${pct(r.playShare)}` : `${os(r.o)} · 占你的 ${pct(r.oShare)}\n播放 ${r.plays}×`} · 观看 ${fmtDur(r.watch)}（${pct(r.watchShare)}）\n强度排名第 ${r.rank}`, `${traitLabel(dim.id, r.value)}\n${fmtN(r.scenes)} scenes · ${pct(r.libShare)} of the library\n${noO ? `played ${r.plays}× · ${pct(r.playShare)} of yours` : `${os(r.o)} · ${pct(r.oShare)} of yours\nplayed ${r.plays}×`} · watched ${fmtDur(r.watch)} (${pct(r.watchShare)})\nrank ${r.rank} by strength`))}">
-        <span class="rk">${r.rank}</span>
+      return `<div class="ins-lr${r.top ? " top" : ""}${r.sure ? "" : " few"}${link ? " click" : ""}" ${link ? `data-go="${esc(link)}"` : ""}
+        data-tip="${esc(tc(`${traitLabel(dim.id, r.value)}\n${fmtN(r.scenes)} 个场景 · 占库中 ${pct(r.libShare)}\n${noO ? `播放 ${r.plays}× · 占你的 ${pct(r.playShare)}` : `${os(r.o)} · 占你的 ${pct(r.oShare)}\n播放 ${r.plays}×`} · 观看 ${fmtDur(r.watch)}（${pct(r.watchShare)}）\n${r.sure ? `强度排名第 ${r.rank}` : "次数太少，无法判断"}`, `${traitLabel(dim.id, r.value)}\n${fmtN(r.scenes)} scenes · ${pct(r.libShare)} of the library\n${noO ? `played ${r.plays}× · ${pct(r.playShare)} of yours` : `${os(r.o)} · ${pct(r.oShare)} of yours\nplayed ${r.plays}×`} · watched ${fmtDur(r.watch)} (${pct(r.watchShare)})\n${r.sure ? `rank ${r.rank} by strength` : "too few to tell"}`))}">
+        <span class="rk">${r.sure ? r.rank : ""}</span>
         <span class="l">${traitIcon(dim.id, r.value)}<span>${esc(traitLabel(dim.id, r.value))}</span></span>
-        <div class="ins-div"><i style="left:${x >= 0 ? 50 : 50 - w}%;width:${Math.max(0.8, w).toFixed(1)}%;background:var(--${tone === "up" ? "gr" : tone === "down" ? "re" : "tx3"})"></i></div>
+        <div class="ins-div">${r.sure ? `<i style="left:${x >= 0 ? 50 : 50 - w}%;width:${Math.max(0.8, w).toFixed(1)}%;background:var(--${tone === "up" ? "gr" : tone === "down" ? "re" : "tx3"})"></i>` : ""}</div>
         <span class="nums">${tc(`${pct(r.mShare)} 的 ${what} · 占场景 ${pct(r.libShare)}`, `${pct(r.mShare)} of ${what} · ${pct(r.libShare)} of scenes`)}</span>
-        <span class="ins-lift ${tone}">${r.mLift.toFixed(1)}×</span></div>`;
+        ${r.sure ? `<span class="ins-lift ${tone}">${r.mLift.toFixed(1)}×</span>` : `<span class="ins-lift few" aria-label="${esc(tc(`${few(r)}，次数太少，无法判断`, `${few(r)}, too few to tell`))}">${tc("太少", "few")}</span>`}</div>`;
     }).join("");
     return card({ title: tc("什么对你有效", "What works for you"), icon: "spark", c: "gr", id: "ins-works",
       right: `${choices("wmetric", noO).map(([v, label]) => `<button class="ins-chip${wm === v ? " on" : ""}" style="--c:var(--gr)" data-set="you.wmetric=${v}">${label}</button>`).join("")} &nbsp;
@@ -4998,6 +5182,8 @@
           <div class="ins-lr ins-axis"><span></span><span class="l">${esc(dimLabel(dim))}${sort === "order" ? tc(" · 按顺序", " · in order") : sort === "size" ? tc(" · 最大在前", " · biggest first") : tc(" · 最强在前", " · strongest first")}</span>
             <div class="ax"><span>¼×</span><span>1×</span><span>4×</span></div><span class="nums">${tc(`你的 ${what} · 库`, `your ${what} · library`)}</span><span>lift</span></div>
           <div class="ins-well" style="--c:var(--${color})">${rowsHtml || `<div class="ins-empty">${tc(`暂时没有可供对比的${esc(dimLabel(dim))}${R.hidden ? "；所有分组都太小" : ""}。`, `Nothing to compare yet for ${esc(dim.label.toLowerCase())}${R.hidden ? "; the groups are all small" : ""}.`)}</div>`}</div>
+          ${!R.enough ? `<div class="ins-note">${tc(`目前的 ${cw} 还不够判断：lift 需要全库至少 ${LIFT_TOT_MIN} 次。`, `Not enough ${cw} to tell yet: a lift needs ${LIFT_TOT_MIN} in all.`)}</div>`
+            : R.unsure ? `<div class="ins-note">${tc(`${plural(R.unsure, "group")}的 ${cw} 太少，无法判断（至少 ${LIFT_ROW_MIN} 次），其 lift 显示为「太少」，不参与排名。`, `${plural(R.unsure, "group")} with too few ${cw} to tell (${LIFT_ROW_MIN} at least) ${R.unsure === 1 ? "says" : "say"} "few" and ${R.unsure === 1 ? "has" : "have"} no rank.`)}</div>` : ""}
           <div class="ins-note">${R.hidden ? tc(`已隐藏 ${plural(R.hidden, "small group")}（少于 ${fmtN(R.minScenes)} 个场景，或播放太少不足以判断）。<button class="ins-chip" data-set="you.small=true">显示</button>`, `${plural(R.hidden, "small group")} hidden (under ${fmtN(R.minScenes)} scenes, or too little played to say). <button class="ins-chip" data-set="you.small=true">show them</button>`)
             : y.small && R.small ? tc(`已显示 ${plural(R.small, "small group")}（少于 ${fmtN(R.minScenes)} 个场景，或播放太少不足以判断）。<button class="ins-chip" data-set="you.small=false">隐藏</button>`, `${plural(R.small, "small group")} shown (under ${fmtN(R.minScenes)} scenes, or too little played to say). <button class="ins-chip" data-set="you.small=false">hide them</button>`) : ""}</div>
         </div>
@@ -5157,15 +5343,23 @@
 
     // the duplicate cleaner
     let dupBody;
-    if (a.state === "scanning") dupBody = `<div class="ins-progress" style="padding:24px 0">${tc("正在向 Stash 请求精确匹配…", "Asking Stash for exact matches…")}<div class="bar"><i></i></div></div>`;
-    else if (a.state === "error" && !a.dups) dupBody = `<div class="ins-error">${tc(`Stash 无法执行匹配：${esc(a.err)}`, `Stash could not run the match: ${esc(a.err)}`)}</div>`;
+    const scanning = a.state === "scanning";
+    const elapsed = `<span id="ins-dupel">${clockOf(Date.now() - (a.started || Date.now()))}</span>`;
+    // 2.17.0: a scan running again, or one that failed, over the last list
+    const scanLine = scanning && a.dups ? `<div class="ins-note ins-dupscan">${ic("search")} ${tc(`正在重新扫描，已用 ${elapsed}。下面的列表来自上次扫描；新扫描完成前它会一直保留。`, `Scanning again, ${elapsed}. The list below is from the last scan; it stays until the new one is done.`)}</div>`
+      : a.state === "error" && a.dups ? `<div class="ins-note" style="color:var(--down)">${ic("alert")} ${tc(`新的扫描没有完成：${esc(a.err)}。下面的列表是${a.scanned ? `${ago(a.scanned)}的扫描结果` : "上次扫描的结果"}。`, `The new scan did not finish: ${esc(a.err)}. The list below is from ${a.scanned ? ago(a.scanned) : "the last scan"}.`)} <button class="ins-chip" data-act="dups">${tc("重试", "Try again")}</button></div>`
+      : a.fromCache && a.scanned ? `<div class="ins-note">${ic("clock")} ${tc(`来自 ${esc(ago(a.scanned))}的扫描结果。每组在移除任何东西前都会重新核对；之后新出现的重复组请再扫描一次。`, `From the scan ${esc(ago(a.scanned))}. Each group is checked again before anything is removed; scan again for groups found since.`)}</div>` : "";
+    if (scanning && !a.dups) dupBody = `<div class="ins-progress" style="padding:24px 0">${tc("正在向 Stash 请求精确匹配…", "Asking Stash for exact matches…")} ${elapsed}<div class="bar"><i></i></div>
+      <div class="ins-note">${tc("Stash 要逐个比较每个场景的 phash；大媒体库要花上几分钟。这期间其他标签页照常可用。", "Stash compares every scene's phash; on a big library that takes a few minutes. Other tabs work meanwhile.")}</div></div>`;
+    else if (a.state === "error" && !a.dups) dupBody = `<div class="ins-error">${tc(`Stash 无法执行匹配：${esc(a.err)}。`, `Stash could not run the match: ${esc(a.err)}.`)} <button class="ins-btn" data-act="dups">${tc("重试", "Try again")}</button></div>`;
     else if (!a.dups) dupBody = `<div style="text-align:center;padding:16px 0 8px"><div style="color:var(--tx2);margin-bottom:12px">${tc("用 Stash 的 phash 匹配找出完全相同的副本，再为每一组挑出要保留的那份。", "Finds exact copies with Stash's phash match, then picks the copy to keep in each group.")}</div>
       <button class="ins-btn big" data-act="dups">${ic("search")} ${tc("查找重复项", "Find duplicates")}</button>
+      <div class="ins-note">${tc("在大媒体库上，Stash 要花几分钟才能全部比较完。", "On a big library Stash takes a few minutes to compare them all.")}</div>
       ${fs.noPhash ? `<div class="ins-note">${tc(`有 ${plural(fs.noPhash, "file")} 还没有 phash，无法匹配；请先在下面生成。`, `${plural(fs.noPhash, "file")} have no phash yet and cannot be matched; generate them below first.`)}</div>` : ""}</div>${dupLogHtml()}`;
     else {
       const run = a.run;
       // only a cleanup in progress locks the controls; a finished one does not
-      const busy = !!(run && !run.finished);
+      const busy = !!(run && !run.finished) || scanning;
       const seg = (k, l) => `<button class="${a.mode === k ? "on" : ""}" data-set="acts.mode=${k}" ${busy ? "disabled" : ""}>${l}</button>`;
       const tog = (k, l) => `<button class="ins-tog${a[k] ? " on" : ""}" data-set="acts.${k}=${a[k] ? "false" : "true"}" ${busy ? "disabled" : ""}><i></i>${l}</button>`;
       const item = (it, keep) => `<div class="ins-cp">${keep ? "<span></span>" : `<button class="ins-bx${it.on ? " on" : ""}" data-act="dtick" data-id="${esc(it.s.id)}" ${busy ? "disabled" : ""} aria-label="${tc("移除这份副本", "Remove this copy")}"></button>`}
@@ -5175,19 +5369,20 @@
         <span class="v">${keep ? tc(`场景 ${esc(it.s.id)}`, `scene ${esc(it.s.id)}`) : it.on ? `<b style="color:var(--down)">${fmtBytes(it.s.fsize)}</b>` : tc("保留", "kept")}</span></div>
         ${!keep && it.why ? `<div class="pick">${esc(it.why)}${it.note ? ` <em>· ${esc(it.note)}</em>` : ""}</div>` : ""}`;
       const shown = D.plans.slice(0, a.showAll ? 400 : 25);
-      dupBody = `<div class="ins-opts"><span>${tc("保留", "Keep")}</span><span class="ins-seg">${seg("best", tc("最佳（以 1080p 为目标）", "Best, 1080p target"))}${seg("hevc", tc("HEVC 或 AV1", "HEVC or AV1"))}${seg("smallest", tc("最小", "Smallest"))}</span>
+      dupBody = `${scanLine}<div class="ins-opts"><span>${tc("保留", "Keep")}</span><span class="ins-seg">${seg("best", tc("最佳（以 1080p 为目标）", "Best, 1080p target"))}${seg("hevc", tc("HEVC 或 AV1", "HEVC or AV1"))}${seg("smallest", tc("最小", "Smallest"))}</span>
           ${tog("merge", m.noO ? tc("先把标记、播放、评分、标签和演员移到保留的场景", "Move markers, plays, rating, tags and performers to the kept scene first") : tc("先把标记、O、播放、评分、标签和演员移到保留的场景", "Move markers, O's, plays, rating, tags and performers to the kept scene first"))}
           ${a.mode === "hevc" ? tog("sharp", tc("仅当 HEVC/AV1 副本至少一样清晰", "Only if the HEVC/AV1 copy is at least as sharp")) : ""}</div>
         <div class="ins-con ins-sum"><span><em>${tc("分组", "Groups")}</em><b>${fmtN(D.plans.length)}</b></span><span><em>${tc("可清理", "Ready")}</em><b style="color:var(--up)">${fmtN(D.ready)}</b></span>
           <span><em>${tc("待移除", "To remove")}</em><b style="color:var(--down)">${plural(D.files, "file")} · ${fmtBytes(D.bytes)}</b></span><span><em>${tc("需查看", "Needs a look")}</em><b style="color:var(--ye)">${fmtN(D.review)}</b></span>
           <span style="margin-left:auto"><button class="ins-chip" data-act="dups" ${busy ? "disabled" : ""}>${tc("重新扫描", "scan again")}</button></span></div>
         ${D.plans.length ? `<div class="ins-well ins-dups">${shown.map((p) => `<div class="ins-dg${p.review ? " review" : ""}">${p.review ? `<div class="why">${ic("alert")} ${esc(p.reason)}</div>` : ""}
+          ${a.skipped && a.skipped.has(p.keep.id) ? `<div class="why skip">${ic("alert")} ${tc(`已跳过：${esc(a.skipped.get(p.keep.id))}`, `Skipped: ${esc(a.skipped.get(p.keep.id))}`)}</div>` : ""}
           ${item({ s: p.keep }, true)}${p.items.map((it) => item(it, false)).join("")}${p.plan ? `<div class="plan">${esc(p.plan)}</div>` : ""}</div>`).join("")}</div>
           ${D.plans.length > shown.length ? `<div class="ins-note"><button class="ins-chip" data-set="acts.showAll=true">${tc(`显示全部 ${plural(D.plans.length, "group")}`, `show all ${fmtN(D.plans.length)} groups`)}</button></div>` : ""}`
           : `<div class="ins-empty">${ic("check")} ${tc("有 phash 的文件里没有完全重复的。", "No exact duplicates among files that have a phash.")}</div>`}
         ${run ? `<div class="ins-run"><div class="bar"><i style="width:${(run.done / Math.max(1, run.total) * 100).toFixed(1)}%"></i></div>
             <span>${run.finished ? tc(`完成：清理 ${plural(run.ok, "group")}，移除 ${plural(run.files, "file")}，释放 ${fmtBytes(run.bytes)}${run.errors.length ? `，跳过 ${plural(run.errors.length, "group")}` : ""}。`, `Done: ${plural(run.ok, "group")} cleaned, ${plural(run.files, "file")} removed, ${fmtBytes(run.bytes)} freed${run.errors.length ? `, ${plural(run.errors.length, "group")} skipped` : ""}.`) : tc(`第 ${run.done + 1} / ${run.total} 组…`, `Group ${run.done + 1} of ${run.total}…`)}</span></div>
-            ${run.errors.length ? `<div class="ins-note" style="color:var(--down)">${run.errors.slice(0, 6).map((e) => esc(e)).join("<br>")}</div>` : ""}` : ""}
+            ${run.errors.length ? `<div class="ins-note ins-dupskip" style="color:var(--down)">${run.finished ? tc(`已跳过，除注明「已合并」的以外都没有改动（每一组都在上面的列表中标出）：<br>`, `Skipped, nothing changed in ${run.errors.length === 1 ? "it" : "them"} unless it says merged (each is marked in the list above):<br>`) : ""}${run.errors.map((e) => esc(e)).join("<br>")}</div>` : ""}` : ""}
         ${a.msg ? `<div class="ins-note" style="color:var(--${a.msgErr ? "down" : "up"})">${esc(a.msg)}</div>` : ""}
         <div class="ins-btns">
           <button class="ins-btn" data-act="dtag" ${!D.files || busy ? "disabled" : ""}>${ic("tag")} ${tc(`把 ${plural(D.files, "copy", "copies")} 标记为删除`, `Tag ${plural(D.files, "copy", "copies")} for delete`)}</button>
@@ -5197,8 +5392,9 @@
     }
 
     const wins = H.wins.slice(0, 3);
+    // 2.17.0 (user): the duplicate cleaner and the file actions first, the
+    // Library to-do under them (it is the part that keeps changing)
     el.innerHTML = `
-      ${hubHtml()}
       <div class="ins-tiles">
         ${tileA("copy", "bl", tc("重复文件", "Duplicates"), a.dups ? plural(a.dups.length, "group") : tc("扫描", "scan"), a.dups && D ? tc(`可释放 ${fmtBytes(D.bytes)}`, `${fmtBytes(D.bytes)} to free`) : tc("phash 完全匹配", "exact phash matches"), "ins-a-dups")}
         ${tileA("disk", "cy", tc("非 HEVC 或 AV1", "Not HEVC or AV1"), fmtN(ne.n), tc(`可省约 ${fmtBytes(ne.gain)}`, `~${fmtBytes(ne.gain)} to gain`), "ins-a-hevc")}
@@ -5235,9 +5431,11 @@
             <div class="v">${a.phashMsg ? `<span style="color:var(--${a.phashErr ? "down" : "up"});font-weight:400;font-size:12px">${esc(a.phashMsg)}</span>` : `<button class="ins-btn" data-act="phash">${tc("生成", "Generate")}</button>`}</div></div>` : "") +
           P2.open.map(checkRow).join("") +
           (!wins.length && !P2.open.length && !fs.noPhash ? `<div class="ins-empty">${ic("check")} ${tc("没有要修的。", "Nothing to fix.")}</div>` : "") +
-          (P2.clear.length ? `<div class="ins-note" style="color:var(--gr)">${tc(`全部正常：${P2.clear.map((x) => esc(x.title.toLowerCase())).join("、")}。`, `All clear: ${P2.clear.map((x) => esc(x.title.toLowerCase())).join(", ")}.`)}</div>` : ""))}
+          (P2.clear.length ? `<div class="ins-note" style="color:var(--up)">${tc(`全部正常：${P2.clear.map((x) => esc(x.title.toLowerCase())).join("、")}。`, `All clear: ${P2.clear.map((x) => esc(x.title.toLowerCase())).join(", ")}.`)}</div>` : ""))}
       </div>
+      ${hubHtml()}
       ${dataLine()}${tasksLine()}`;
+    dupCacheLoad();
     a._noPhashIds = noPhashIds;
     a._noteff = ne;
     hubEnsure();
@@ -5290,8 +5488,18 @@
     const el = app.root && app.root.querySelector("#ins-hub");
     if (!el) return;
     const mark = focusMark(app.root);
+    const r0 = el.getBoundingClientRect();
     el.outerHTML = hubHtml();
     focusBack(app.root, mark);
+    // 2.17.0 (user: Scan all "keeps messing up the scrolling"): the hub
+    // grows and shrinks as the toolkits answer. Read above the screen, what
+    // is on screen stays put; the browser's own anchoring is off for
+    // Insights (#insights overflow-anchor), so this is the one correction.
+    const now = app.root.querySelector("#ins-hub");
+    if (now && r0.bottom <= 0) {
+      const d = now.getBoundingClientRect().height - r0.height;
+      if (Math.abs(d) > 1) window.scrollBy(0, d);
+    }
   }
   // `force`: the toolkits read again too (the Refresh chip); otherwise each
   // answers from what it already has.
@@ -5407,10 +5615,29 @@
     const svg = /^\s*<svg/i.test(L.svg) ? L.svg : `<svg class="ins-ic" viewBox="0 0 16 16" aria-hidden="true">${L.svg}</svg>`;
     return `<span class="ins-badge ins-hbadge${small ? " sm" : ""}" style="--c:${L.color}">${svg}</span>`;
   }
+  // 2.17.0 (user: the Library to-do should be "more manageable"): one row
+  // per toolkit, its counts by colour; a click unfolds its items full width
+  // (the sentences no longer wrap around the buttons in a narrow card).
+  // Which rows are open is remembered in this browser; a row with an armed
+  // or starting action, or a message, opens by itself.
+  const hubOpen = () => (Array.isArray(prefs().hubOpen) ? prefs().hubOpen.map(String) : []);
+  function hubCounts(s) {
+    const n = { ready: 0, look: 0, info: 0 };
+    if (s && Array.isArray(s.items)) for (const x of s.items) if (x.tone in n) n[x.tone] += Number(x.count) || 0;
+    return n;
+  }
   function hubCardHtml(c) {
     const s = c.sum, live = hubLive(c);
     const when = live ? hubJobText(c.job) : c.loading ? tc("读取中…", "reading…") : s && s.scannedAt ? tc(`上次扫描 ${ago(s.scannedAt)}`, `scanned ${ago(s.scannedAt)}`) : s ? tc("尚未扫描", "not scanned yet") : "";
-    const head = `<div class="ins-hkh">${hubBadge(c.id)}<b>${esc(c.name)}</b><span class="ins-hkw${live ? " busy" : ""}">${esc(when)}</span>
+    const open = hubOpen().includes(c.id) || !!c.busy || !!c.msg || String(app.hub.armed).startsWith(`${c.id}|`);
+    const n = hubCounts(s);
+    const cnt = (k) => n[k] ? `<span class="ins-hrc ${k}" style="--c:var(--${HUB_TONE[k][0]})" data-tip="${esc(isZh() ? HUB_TONE_ZH[k] : HUB_TONE[k][1])}"><i></i>${fmtN(n[k])}</span>` : "";
+    const sumTxt = !s ? `<span class="ins-hrs${c.readErr ? " err" : ""}">${c.readErr ? tc("读不出来", "could not read it") : tc("读取中…", "reading…")}</span>`
+      : !s.items.length ? `<span class="ins-hrs ok">${ic("check")} ${s.scannedAt ? tc("没有要做的", "nothing to do") : tc("尚未扫描", "not scanned yet")}</span>`
+      : cnt("ready") + cnt("look") + cnt("info");
+    const head = `<div class="ins-hkh"><button type="button" class="ins-hrow" data-hub="fold" data-id="${esc(c.id)}" aria-expanded="${open ? "true" : "false"}">
+        <i class="ins-hchev">${ic("right")}</i>${hubBadge(c.id)}<b>${esc(c.name)}</b><span class="ins-hrcs">${sumTxt}</span></button>
+      <span class="ins-hkw${live ? " busy" : ""}">${esc(when)}</span>
       ${c.page ? `<span class="ins-go" data-go="${esc(c.page)}">${tc("打开", "Open")}${ic("arrow")}</span>` : ""}</div>`;
     const bar = live && c.job.total ? `<div class="ins-hkbar"><i style="width:${Math.min(100, (c.job.done / Math.max(1, c.job.total)) * 100).toFixed(1)}%"></i></div>` : "";
     let body;
@@ -5432,7 +5659,7 @@
             <button class="ins-btn ins-pri" data-hub="go" data-id="${esc(c.id)}" data-key="${esc(x.key)}">${ic("check")} ${esc(x.action.label)}</button></div></div>` : ""}`;
     }).join("");
     const msg = c.msg ? `<div class="ins-hkmsg ${c.err ? "err" : "ok"}">${esc(c.msg)}</div>` : s && c.readErr ? `<div class="ins-hkmsg err">${tc(`还是读不出来：${esc(c.readErr)}`, `Could not read it again: ${esc(c.readErr)}`)}</div>` : "";
-    return `<div class="ins-well ins-hk${c.loading ? " loading" : ""}">${head}${bar}${body}${msg}</div>`;
+    return `<div class="ins-hk${open ? " open" : ""}${c.loading ? " loading" : ""}">${head}${bar}${open ? `<div class="ins-hkb">${body}</div>` : ""}${msg}</div>`;
   }
   function hubHtml() {
     const H = app.hub, cards = hubOrder([...H.cards.values()]);
@@ -5472,23 +5699,51 @@
       <div class="ins-note ins-hpn">${tc("每次扫描都是一个 Stash 任务；Stash 会依次运行，所以你可以关掉浏览器。", "Each scan is a Stash task; Stash runs them one after another, so you can close the browser.")}</div>
       ${Q ? `<div class="ins-hubqueue">${Q.active ? tc(`<div class="ins-hqh">正在扫描第 ${fmtN(Math.min(Q.done + 1, Q.total))} / ${fmtN(Q.total)} 个</div>`, `<div class="ins-hqh">Scanning ${fmtN(Math.min(Q.done + 1, Q.total))} of ${fmtN(Q.total)}</div>`) : `<div class="ins-hqh">${tc("全部扫描已完成。", "Scan all is done.")} <button class="ins-chip" data-hub="qclose">${tc("好", "OK")}</button></div>`}${Q.rows.map(qrow).join("")}</div>` : ""}
       <div class="ins-hubk"><span style="--c:var(--gr)"><i></i>${tc("可做，现在就能处理", "ready, can be done now")}</span><span style="--c:var(--ye)"><i></i>${tc("需要你", "needs you")}</span><span style="--c:var(--tx3)"><i></i>${tc("值得知道", "worth knowing")}</span></div>
-      <div class="ins-hubgrid">${cards.map(hubCardHtml).join("")}</div>
+      <div class="ins-well ins-hublist">${cards.map(hubCardHtml).join("")}</div>
       ${stale}${quiet}</section>`;
   }
 
+  // 2.17.0: the time it has taken shows while it runs (one span, no
+  // redraw); a scan that fails keeps the last list; a finished one is kept
+  // in the browser (IndexedDB, beside the library) so the list is there the
+  // next time Actions opens. Every removal reads its scenes again first, so
+  // an old list can only skip a group, never remove the wrong file.
+  const DUP_KEY = "dups1";
+  function clockOf(ms) { const t = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; }
   async function scanDuplicates() {
     const a = app.acts;
-    a.state = "scanning"; a.err = ""; a.msg = ""; a.run = null; a.armed = false;
+    if (a.state === "scanning") return;
+    a.state = "scanning"; a.err = ""; a.msg = ""; a.run = null; a.armed = false; a.started = Date.now();
+    clearInterval(a.elTimer);
+    a.elTimer = setInterval(() => { const e = document.getElementById("ins-dupel"); if (e) e.textContent = clockOf(Date.now() - a.started); }, 1000);
     render();
-    try { a.dups = await loadDuplicates(); a.ticks = new Map(); a.state = "done"; a.scanned = Date.now(); }
-    catch (e) { a.err = e.message; a.state = "error"; }
+    try {
+      a.dups = await loadDuplicates(); a.ticks = new Map(); a.skipped = new Map(); a.state = "done"; a.scanned = Date.now(); a.fromCache = false;
+      dupCacheSave();
+    } catch (e) { a.err = e.message; a.state = "error"; }
+    clearInterval(a.elTimer);
     if (app.tab === "actions") render();
+  }
+  function dupCacheSave() {
+    const a = app.acts;
+    if (a.dups) cachePut({ at: a.scanned || Date.now(), groups: a.dups.map((g) => g.map((x) => ({ ...x, raw: null }))) }, DUP_KEY);
+  }
+  function dupCacheLoad() {
+    const a = app.acts;
+    if (a.cacheTried) return;
+    a.cacheTried = true;
+    cacheGet(DUP_KEY).then((c) => {
+      if (!c || !Array.isArray(c.groups) || a.dups || a.state !== "idle") return;
+      a.dups = c.groups; a.scanned = c.at || 0; a.fromCache = true; a.ticks = new Map(); a.skipped = new Map(); a.state = "done";
+      if (app.tab === "actions") render();
+    });
   }
 
   // Group by group, one at a time, so a failure stops at that group and the
   // rest still get done; each re-reads its scenes before touching them.
   async function removeTicked() {
     const a = app.acts, D = dupState();
+    a.skipped = new Map();
     const work = D.plans.map((p) => ({ keep: p.keep, drops: p.items.filter((i) => i.on).map((i) => i.s) })).filter((w) => w.drops.length);
     a.armed = false;
     a.run = { total: work.length, done: 0, ok: 0, files: 0, bytes: 0, errors: [], finished: false };
@@ -5502,6 +5757,7 @@
         w.drops.forEach((s) => doneIds.add(s.id));
       } catch (e) {
         a.run.errors.push(`${w.keep.title}: ${e.message}`);
+        a.skipped.set(w.keep.id, e.message);          // 2.17.0: said on the group, which stays in the list
         // 2.15.2: merged in Stash though a later step failed: the copies are gone from the list too
         if (e.merged) { w.drops.forEach((s) => doneIds.add(s.id)); a.run.merged = (a.run.merged || 0) + 1; }
       }
@@ -5512,6 +5768,7 @@
     if (a.run.ok || a.run.merged) refreshStash([...doneIds]);
     // the cleaned groups leave the list; the library cache is stale now
     a.dups = a.dups.map((g) => g.filter((s) => !doneIds.has(s.id))).filter((g) => g.length > 1);
+    dupCacheSave();
     a.msg = tc("Insights 的其余部分会在后台跟上这些改动。", "The rest of Insights catches up with these changes in the background."); a.msgErr = false;
     render();
     refresh(false);
@@ -5628,7 +5885,7 @@
           data-tip="${esc(tc(`${label}：${fmtN(p.total)} ${NOUN_ZH[g]}中已填 ${fmtN(p.total - p.missing)} ${COUNT_ZH[g]}${p.missing ? `\n点击列出未填的 ${fmtN(p.missing)} ${COUNT_ZH[g]}` : ""}`,
                               `${p.label}: ${fmtN(p.total - p.missing)} of ${fmtN(p.total)} ${NOUN[g][1]} have it${p.missing ? `\nclick to list the ${fmtN(p.missing)} without` : ""}`))}">
           <span class="l"><span>${esc(label)}</span></span><div class="ins-trk"><i style="width:${(f * 100).toFixed(1)}%"></i></div>
-          <span class="v">${pctDown(f)} ${p.missing ? `<small style="color:var(--bl)">${tc(`${fmtN(p.missing)} 项缺失`, `${fmtN(p.missing)} missing`)}</small>` : `<small style="color:var(--gr)">${tc("完整", "complete")}</small>`}</span></div>`;
+          <span class="v">${pctDown(f)} ${p.missing ? `<small style="color:var(--sx-bl-tx)">${tc(`${fmtN(p.missing)} 项缺失`, `${fmtN(p.missing)} missing`)}</small>` : `<small style="color:var(--up)">${tc("完整", "complete")}</small>`}</span></div>`;
       }).join("");
     };
 
@@ -5636,7 +5893,7 @@
     const ringColor = H.score === null ? "var(--sx-tx3)" : H.score >= 0.8 ? "var(--sx-gr)" : H.score >= 0.66 ? "var(--sx-ye)" : H.score >= 0.5 ? "var(--sx-or)" : "var(--sx-re)";
 
     el.innerHTML = `
-      <section class="ins-card ins-hero" style="--c:var(--ye)">
+      <section class="ins-card ins-hero" style="--c:var(--ye);--ck:var(--sx-ye-tx)">
         <div><div class="k">${ic("pulse")}${tc("元数据健康", "METADATA HEALTH")}</div><div class="big">${esc(H.grade)}</div>
           <div class="s">${H.score === null ? tc("Stash 没有报告哪些字段已填。", "Stash did not report what is filled in.") : tc(`在 Stash 能知道的字段中，已填 <b>${pctDown(H.score)}</b>，按每处缺失对查找的影响程度加权。`, `<b>${pctDown(H.score)}</b> of what Stash can know is filled in, weighted by how much each gap gets in the way of finding things.`)}
             ${H.wins.length ? `<br>${tc("最快见效：", "Quickest wins: ")}${H.wins.map((w, i) => `<span class="ins-go" data-go="${esc(missingLink(w.p.g, w.p.key))}">${esc(winText(w.p))}</span>${i === 0 && w.grade !== H.grade ? tc(`（升到 ${esc(w.grade)}）`, ` (to ${esc(w.grade)})`) : ""}`).join(tc("，", ", "))}${tc("。", ".")}` : ""}</div></div>
@@ -5752,8 +6009,8 @@
         ${card({ title: tagSel ? tc(`常与 ${esc(tagSel.name)} 一同出现`, `Goes with ${esc(tagSel.name)}`) : tc("常与…一同出现", "Goes with"), icon: "link", c: "gr",
           right: tagSel ? go(S([{ type: "tags", modifier: "INCLUDES", value: items(tagSel.id, tagSel.name) }]), tc(`${fmtN(tagSel.n)} 个场景`, `${fmtN(tagSel.n)} scenes`)) : "",
           sub: tc("它的场景中同时带有该标签的比例；lift 是相对整个媒体库高出多少倍。", "Share of its scenes that also have each tag; the lift is how much more often than across the library.") },
-          co.rows.length ? rows(co.rows.slice(0, 14).map((r) => ({ label: r.name, value: r.share, text: `${pct(r.share)} <span class="ins-lift ${liftTone(r.lift)}">${r.lift.toFixed(1)}×</span>`,
-            color: r.lift >= 1.25 ? "var(--gr)" : r.lift <= 0.8 ? "var(--re)" : "var(--tx2)",
+          co.rows.length ? rows(co.rows.slice(0, 14).map((r) => ({ label: r.name, value: r.share, text: co.sure ? `${pct(r.share)} <span class="ins-lift ${liftTone(r.lift)}">${r.lift.toFixed(1)}×</span>` : pct(r.share),
+            color: !co.sure ? "var(--tx2)" : r.lift >= 1.25 ? "var(--gr)" : r.lift <= 0.8 ? "var(--re)" : "var(--tx2)",
             tip: tc(`${r.name}：${fmtN(co.n)} 个「${tagSel.name}」场景中有 ${fmtN(r.together)} 个`, `${r.name}: on ${fmtN(r.together)} of ${fmtN(co.n)} ${tagSel.name} scenes`),
             go: S([{ type: "tags", modifier: "INCLUDES_ALL", value: { items: [{ id: tagSel.id, label: tagSel.name }, { id: r.id, label: r.name }], excluded: [], depth: 0 } }]) })),
             { max: 1, lw: "minmax(110px,170px)", vw: "120px" }) : `<div class="ins-empty">${tc("与它共现的标签场景还不够多。", "Not enough scenes share a tag with it yet.")}</div>`)}
@@ -5997,6 +6254,17 @@
 
   // ── Controls (one delegated click handler on the root) ────────────────────
 
+  // 2.16.1 (design audit): on a phone the tabs are one row that scrolls sideways (THEME); the picked
+  // tab is scrolled to the middle of it after each draw, so a tab past the edge is never picked unseen
+  function tabInView(root) {
+    try {
+      const on = root.querySelector(".ins-tab.on"), strip = on && on.parentNode;
+      if (!strip || !(strip.scrollWidth > strip.clientWidth)) return;
+      const s = strip.getBoundingClientRect(), t = on.getBoundingClientRect();
+      strip.scrollLeft += (t.left - s.left) - (s.width - t.width) / 2;
+    } catch (_) {}
+  }
+
   // The click targets that are not a control already: a tab stop and a role
   // each (a link when it opens a page, else a button). Idempotent; a pill
   // with nothing to do ("+3 more", data-go="#" stripped) gets none.
@@ -6006,6 +6274,9 @@
       if (e === root || e.hasAttribute("tabindex") || /^(BUTTON|A|INPUT|SELECT|TEXTAREA|SUMMARY)$/.test(e.tagName)) continue;
       e.setAttribute("tabindex", "0");
       if (e.tagName !== "TR" && !e.hasAttribute("role")) e.setAttribute("role", e.dataset.go ? "link" : "button");
+      // 2.16.1 (design audit): a bar, a dot or a day with no words of its own (or only its number) is
+      // named by its tooltip, so a screen reader hears "Sun 1 Nov: 0 O's", not nothing or "3"
+      if (!e.hasAttribute("aria-label") && e.dataset.tip && /^[\d.,\s]*$/.test(e.textContent || "")) e.setAttribute("aria-label", e.dataset.tip.replace(/\n/g, ", "));
     }
   }
   // Enter or Space on a focused target is a click (with Ctrl/Cmd/Shift held
@@ -6135,6 +6406,12 @@
       drawHub(); return;
     }
     if (a === "qclose") { H.queue = null; drawHub(); return; }
+    if (a === "fold") {             // 2.17.0: a toolkit's row opens and closes
+      const o = hubOpen();
+      setPref("hubOpen", o.includes(id) ? o.filter((x) => x !== id) : [...o, id]);
+      if (o.includes(id)) { const c = H.cards.get(id); if (c) c.msg = ""; if (String(H.armed).startsWith(`${id}|`)) H.armed = ""; }
+      drawHub(); return;
+    }
     // a quick action shows what it will do first; the second button runs it
     if (a === "arm") { H.armed = `${id}|${key}`; drawHub(); return; }
     if (a === "disarm") { H.armed = ""; drawHub(); return; }
@@ -6151,7 +6428,7 @@
       });
       app.config = saved;
       app.watch = parseWatch(saved.watch) || {};
-      app.model = buildModel(app.data, app.watch, app.lockdown, app.set);
+      app.model = buildModel(app.data, app.watch, app.lockdown, app.set, app.watchScenes);
       render();
     } catch (e) {
       // 2.15.0: the suite's toast and words (was "Failed: <msg>" on the button)
@@ -6176,6 +6453,7 @@
       app.config = (plugins && plugins[PLUGIN_ID]) || {};
       prefsFromServer(app.config.prefs);
       app.watch = parseWatch(app.config.watch) || {};
+      app.watchScenes = parseWatch(app.config.watchScenes) || {};
       app.lockdown = parseLockdown(plugins && plugins.Lockdown);
       app.slideshow = plugins ? parseSlideshow(plugins[SLIDESHOW_ID]) : app.slideshow;
       let data = app.data || await cacheGet();
@@ -6201,7 +6479,7 @@
   }
   function setData(data) {
     app.data = data;
-    app.model = buildModel(data, app.watch, app.lockdown, app.set);
+    app.model = buildModel(data, app.watch, app.lockdown, app.set, app.watchScenes);
   }
 
   // Brings what is shown up to date while it stays on screen: a check and
@@ -6242,7 +6520,7 @@
       const [plugins, installed] = await Promise.all([readPlugins(), readInstalled()]);
       applySettings(plugins ? plugins[PLUGIN_ID] || {} : null, true, installed, plugins);
       if (plugins) {
-        if (plugins[PLUGIN_ID]) { app.config = plugins[PLUGIN_ID]; app.watch = parseWatch(app.config.watch) || app.watch; }
+        if (plugins[PLUGIN_ID]) { app.config = plugins[PLUGIN_ID]; app.watch = parseWatch(app.config.watch) || app.watch; app.watchScenes = parseWatch(app.config.watchScenes) || app.watchScenes; }
         app.lockdown = parseLockdown(plugins.Lockdown);
         app.slideshow = parseSlideshow(plugins[SLIDESHOW_ID]);
       }
