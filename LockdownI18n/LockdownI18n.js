@@ -63,7 +63,7 @@
 
   const PLUGIN_ID = "LockdownI18n";
   // the manifest's version; validate.sh checks they agree
-  const PLUGIN_VERSION = "2.27.2-1";
+  const PLUGIN_VERSION = "2.27.5-1";
   // the suite's shared runtime (2.23.0, MAINTENANCE §4.12): GraphQL with a
   // timeout, typing, the keyboard owner and "ago". Not its toast (ldToast
   // stays at the top, under the bar: see there) nor its route signal (the
@@ -611,11 +611,11 @@
     // you until the end, so watched time alone no longer tells how far it is
     { k: "hide", name: tc("隐藏目标", "Hidden target"), goal: "edge", heat: [1], ranks: [tc("目标保密", "Target hidden")],
       text: tc("真正的目标在你设定时长的附近（上下各四分之一）。进度条只给出大致提示（刚开始、过半、快到了）和已观看时长；出局后才揭晓。", "The real target is somewhere around the time you set (a quarter either way). The bar shows only a rough hint (early, about halfway, nearly there) and your watched time; the result reveals it.") },
-    // 2.12 (user): Intiface Sync's Goon mode drives the build-up. It needs
-    // Intiface Sync 1.49 (window.IntifaceSync.goon) and a click on Start the
+    // 2.12 (user): Funscript Toolkit's Goon mode drives the build-up. It needs
+    // Funscript Toolkit 1.49 (window.IntifaceSync.goon) and a click on Start the
     // toy; its heat counts only if Goon mode ran for TOY_SHARE of the watching
     { k: "toy", name: tc("玩具主导", "Toy in charge"), goal: "edge", heat: [2], ranks: [tc("Goon 模式驱动", "Goon mode drives it")], needs: "goon",
-      text: tc("由 Intiface Sync 的 Goon 模式驱动进程。开局后按一次「启动玩具」；只有 Goon 模式运行了至少 80% 的观看时长，这份热度才算数。", "Intiface Sync's Goon mode drives the build-up. Press Start the toy once the run begins; the heat counts only if Goon mode ran for at least 80% of your watched time.") },
+      text: tc("由 Funscript Toolkit 的 Goon 模式驱动进程。开局后按一次「启动玩具」；只有 Goon 模式运行了至少 80% 的观看时长，这份热度才算数。", "Funscript Toolkit's Goon mode drives the build-up. Press Start the toy once the run begins; the heat counts only if Goon mode ran for at least 80% of your watched time.") },
     // 2.22 (user): on top of Toy in charge, not knowing what the Journey does next.
     // `blindj`: "blind" is Blind seeking's key (RETIRED), and old runs keep theirs
     { k: "blindj", name: tc("盲抽旅程", "Blind Journey"), goal: "edge", heat: [1], ranks: [tc("下一步不可预知", "What's coming is hidden")], needs: "goon", with: "toy",
@@ -664,10 +664,10 @@
   // offers them, Lockdown passes them to goon.start. TOY_STYLES: what runs saved
   // before Journeys hold (2.22): their names for the history, and their Journey.
   const toyJourneys = () => [["slowburn", tc("慢燃", "Slow Burn")], ["tides", tc("潮汐", "Tides")], ["denial", tc("克制", "Denial")], ["storm", tc("风暴", "Storm")]];
-  const TOY_LENGTHS = [15, 30, 60];
+  const TOY_LENGTHS = [15, 30, 45, 60];   // 2.27.4: 45 (Funscript Toolkit 1.77; an older one plays its default)
   const TOY_STYLE_JOURNEY = { climb: "slowburn", waves: "tides", rhythm: "tides", tease: "denial", coaster: "storm", endurance: "slowburn" };
-  const TOY_JOURNEY_STYLE = { slowburn: "climb", tides: "waves", denial: "tease", storm: "coaster" };   // an older Intiface Sync's
-  const BLIND_NEEDS = "needs Intiface Sync 1.67";
+  const TOY_JOURNEY_STYLE = { slowburn: "climb", tides: "waves", denial: "tease", storm: "coaster" };   // an older Funscript Toolkit's
+  const BLIND_NEEDS = tc("需要 Funscript Toolkit 1.67", "needs Funscript Toolkit 1.67");
   const toyStyles = () => [["climb", tc("稳步攀升", "Steady climb")], ["waves", tc("波浪", "Waves")], ["rhythm", tc("节奏", "Rhythm")], ["tease", tc("撩拨", "Tease")], ["coaster", tc("过山车", "Rollercoaster")], ["endurance", tc("耐力", "Endurance")]];
   const toyPaces = () => [["slow", tc("慢", "Slow")], ["normal", tc("常规", "Normal")], ["fast", tc("快", "Fast")]];
   // 2.13.0 (user): Goon mode starts from level 1 by default (3 before);
@@ -1034,6 +1034,10 @@
   const HOLD_EVERY_MS = 10 * 60000, HOLD_LASTS_MS = 10 * 60000, HOLD_HAND = 2;
   const HOLD_KINDS = {
     eyes: { get name() { return tc("盯着画面", "Eyes on screen"); }, ms: 2 * 60000, pts: 30, get text() { return tc("连续播放 2 分钟，期间不切换标签页或应用", "2 minutes of playing without switching tabs or apps"); } },
+    // 2.27.4 (user: "add 5 min version on eyes on screen"): the same hold for
+    // 5 minutes, 15 a minute as the 2-minute one. Dealt where Eyes on screen
+    // was, half the time (dealKind), so the mix of kinds is unchanged.
+    eyes5: { get name() { return tc("盯着画面 5", "Eyes on screen 5"); }, ms: 5 * 60000, pts: 75, get text() { return tc("连续播放 5 分钟，期间不切换标签页或应用", "5 minutes of playing without switching tabs or apps"); } },
     // 2.19 (user: "you have to watch minimum 5 min within the current open
     // scene. also a 10 min version"): Stay cards, dealt in the same deal.
     // Played on the scene on screen; its watched time counts (skips, pausing
@@ -1061,12 +1065,13 @@
   const HOLD_DEAL = ["eyes", "stay5", "stay10"];
   const PICS_CARD_MIN = 20;
   function dealKind(seed, due, stays, pics) {
-    if (!stays && !pics) return "eyes";
     let a = ((seed | 0) + Math.imul(due | 0, 0x9e3779b1)) | 0;
     a = Math.imul(a ^ (a >>> 16), 0x45d9f3b); a = Math.imul(a ^ (a >>> 16), 0x45d9f3b); a ^= a >>> 16;
-    const u = a >>> 0;
+    const u = a >>> 0, eyes = (u >>> 3) % 2 ? "eyes5" : "eyes";   // 2.27.4
+    if (!stays && !pics) return eyes;
     if (pics && u % 4 === 0) return (u >>> 2) % 2 ? "pics5" : "pics2";
-    return stays ? HOLD_DEAL[u % HOLD_DEAL.length] : "eyes";
+    const k = stays ? HOLD_DEAL[u % HOLD_DEAL.length] : "eyes";
+    return k === "eyes" ? eyes : k;
   }
   // How far a hold being played is: watched time since it was played, or a
   // Pictures card's own slideshow time
@@ -1277,7 +1282,13 @@
       edit();
       // a full hand lets the deal go by (the next comes 10 minutes later)
       if (h.holds.length < HOLD_HAND) {
-        const k = dealKind(h.seed, due, !!(o && o.stays), !!h.pk);
+        let k = dealKind(h.seed, due, !!(o && o.stays), !!h.pk);
+        // 2.27.4 (user: "the pictures card never comes in the last 2 runs"):
+        // one deal in four left whole runs without one (both had them on), so
+        // a hand that can have them gets one by its second deal at the latest
+        // (`pd`: Pictures cards dealt)
+        if (h.pk && !h.pd && due >= 2 && !HOLD_KINDS[k].pics) k = dealKind(h.seed, due, false, false) === "eyes5" ? "pics5" : "pics2";
+        if (HOLD_KINDS[k].pics) h.pd = (h.pd || 0) + 1;
         h.holds.push({ k, until: due * HOLD_EVERY_MS + HOLD_LASTS_MS }); events.push({ t: "dealt", k });
       }
       h.dealt = due;
@@ -2365,7 +2376,7 @@
     const base = (local.rev || 0) >= (remote.rev || 0) ? local : remote, other = base === local ? remote : local;
     const h = { ...base };
     // 2.26.0: the Pictures cards' points and counts, and `pk` (they can be dealt)
-    for (const k of ["pts", "stayPts", "passed", "failed", "dealt", "sdealt", "skUsed", "stayKept", "stayBroke", "picPts", "picKept", "picLost", "pk"]) {
+    for (const k of ["pts", "stayPts", "passed", "failed", "dealt", "sdealt", "skUsed", "stayKept", "stayBroke", "picPts", "picKept", "picLost", "pk", "pd"]) {
       if (base[k] != null || other[k] != null) h[k] = Math.max(Number(base[k]) || 0, Number(other[k]) || 0);
     }
     if (base.race || other.race) {
@@ -3865,7 +3876,8 @@
     // 2.13.0: Eyes on screen's deduction
     if (sc.away) lines.push({ k: tc("离开画面", "Away"), d: `${(x.away && x.away.n) || 1}× · ${fmtAway(awayMsOf(x))}`, v: sc.away, c: "re" });
     // 2.16: hold cards passed
-    if (sc.holds) lines.push({ k: tc("坚持牌", "Holds"), d: `${sc.holds / HOLD_KINDS.eyes.pts} × ${HOLD_KINDS.eyes.pts}`, v: sc.holds, c: "cy" });
+    // 2.27.4: Eyes on screen 5 gives 75, so the points are no longer N x 30
+    if (sc.holds) lines.push({ k: tc("坚持", "Holds"), d: tc("盯着画面", "Eyes on screen"), v: sc.holds, c: "cy" });
     if (sc.tagm) lines.push({ k: tc("标签牌标记", "Tag card markers"), d: `${sc.tagm / TAG_MATCH_PTS} × ${TAG_MATCH_PTS}`, v: sc.tagm, c: "ma" });
     // 2.19
     if (sc.stays || x.stays) lines.push({ k: tc("停留牌", "Stay cards"), d: staysText(x.stays), v: sc.stays, c: sc.stays < 0 ? "re" : "cy" });
@@ -4025,7 +4037,7 @@
       `<span><b>${big}</b><small>${small}</small></span></div>`;
     const m = rec.most, mt = m ? keyTarget(m.key) : null;
     const mImg = mt && mt.id ? (cache || lbPics).get(picKey(mt.kind, mt.id)) || "" : "";
-    return `<section class="ld-lbrec" aria-label="${tc("纪录", "Records")}"><div class="ld-lbcapt">${tc("纪录", "Records")}</div><div class="ld-lbtiles">` +
+    return `<section class="ld-lbrec" aria-label="${tc("纪录", "Records")}"><div class="ld-lbcapt" role="heading" aria-level="4">${tc("纪录", "Records")}</div><div class="ld-lbtiles">` +
       tile("or", LB_FLAME, rec.heat ? tc(`热度 ${rec.heat}`, `Heat ${rec.heat}`) : "–", tc("出局时拿到的最高热度", "highest heat got out of")) +
       tile("ma", LB_DROP, rec.edgeMs ? escapeHtml(fmtMinutes(rec.edgeMs / 60000)) : "–", tc("最长的一次边缘", "longest edge")) +
       tile("ye", LB_CUP, rec.best ? tc(`${rec.best} 连胜`, `${rec.best} in a row`) : "–", tc(`最佳连胜${rec.now ? ` · 当前 ${rec.now}` : ""}`, `best streak${rec.now ? ` · now ${rec.now}` : ""}`)) +
@@ -4048,7 +4060,7 @@
     const rows = all.slice(0, more ? LB_PERF_MORE : LB_PERF_ROWS), top = rows[0].s || 1;
     const est = (stats && stats.pw && stats.pw.e) || 0;
     const left = Math.min(all.length, LB_PERF_MORE) - rows.length;
-    return `<section class="ld-lbperf" aria-label="${tc("锁局里看得最多", "Most watched in Lockdown")}"><div class="ld-lblhead"><div class="ld-lbcapt">${tc("锁局里看得最多", "Most watched in Lockdown")}</div>` +
+    return `<section class="ld-lbperf" aria-label="${tc("锁局里看得最多", "Most watched in Lockdown")}"><div class="ld-lblhead"><div class="ld-lbcapt" role="heading" aria-level="4">${tc("锁局里看得最多", "Most watched in Lockdown")}</div>` +
       `<span>${tc("按演员统计每局观看时长", "Every run's watched time, by performer")}</span></div><ol class="ld-lbpgrid">` +
       rows.map((r, i) => {
         const p = (who && who.get(r.id)) || null, name = p ? p.name : "…", pct = Math.max(4, Math.round((r.s / top) * 100));
@@ -4148,10 +4160,10 @@
       // a podium run opened shows its breakdown under the podium
       v.podium.filter((r) => r.x.id === s.open).map((r) => `<div class="ld-lbitem ld-open ld-lbpodmore">${moreHtml(r, now)}</div>`).join("") +
       (rec.runs ? recordsHtml(rec, cache) : "") +
-      (v.rest.length ? `<section class="ld-lblist" aria-label="${tc(`第 4 到 ${last} 名`, `Places 4 to ${last}`)}"><div class="ld-lblhead"><div class="ld-lbcapt">${tc(`第 4 到 ${last} 名`, `Places 4 to ${last}`)}</div>` +
-          `<span>${tc("点开一盘可以看到得分怎么算的", "Click a run to see how its score adds up")}</span></div>` +
+      (v.rest.length ? `<section class="ld-lblist" aria-label="${tc(`第 4 至 ${last} 名`, `Places 4 to ${last}`)}"><div class="ld-lblhead"><div class="ld-lbcapt" role="heading" aria-level="4">${tc(`第 4 至 ${last} 名`, `Places 4 to ${last}`)}</div>` +
+          `<span>${tc("点开一局可看它的分数怎么算", "Click a run to see how its score adds up")}</span></div>` +
           v.rest.map((r) => rowHtml2(r, now, s.open === r.x.id, cache)).join("") +
-          (v.more > 0 ? `<button type="button" class="ld-lbbtn ld-lbshow" data-a="lbmore">Show ${v.more} more</button>` : "") + `</section>` : "") +
+          (v.more > 0 ? `<button type="button" class="ld-lbbtn ld-lbshow" data-a="lbmore">${tc(`再看 ${v.more} 局`, `Show ${v.more} more`)}</button>` : "") + `</section>` : "") +
       perfRankHtml(stats, who, s.pmore) +   // 2.27.0
       (notice || "") +
       `<div class="ld-lbfoot">${tc(`只有出局的对局才参与排名：每种出口方式取你的前 ${LB_MAX} 名。2.1 之前的对局没有观看时长，不计分。`, `Only runs you got out of are ranked: your ${LB_MAX} best of each way out. Runs from before 2.1 have no watch time and aren't scored.`)}</div></div>`;
@@ -4310,7 +4322,7 @@
   // only asks it to start (from a click, never by itself) and to end; the
   // device's safety stays Intiface Sync's. Without it, or an older one, the
   // condition is shown off ("needs Intiface Sync 1.49").
-  const TOY_NEEDS = "needs Intiface Sync 1.49";
+  const TOY_NEEDS = tc("需要 Funscript Toolkit 1.49", "needs Funscript Toolkit 1.49");
   function goonApi() {
     const I = typeof window !== "undefined" ? window.IntifaceSync : null;
     const g = I && I.goon;
@@ -4327,8 +4339,8 @@
     function status() {
       const g = api();
       if (!g) return { ok: false, missing: true, why: TOY_NEEDS };
-      try { const a = g.available(); return a && a.ok ? { ok: true } : { ok: false, why: (a && a.why) || tc("Intiface Sync 尚未就绪", "Intiface Sync is not ready") }; }
-      catch (e) { return { ok: false, why: (e && e.message) || tc("Intiface Sync 尚未就绪", "Intiface Sync is not ready") }; }
+      try { const a = g.available(); return a && a.ok ? { ok: true } : { ok: false, why: (a && a.why) || tc("Funscript Toolkit 尚未就绪", "Funscript Toolkit is not ready") }; }
+      catch (e) { return { ok: false, why: (e && e.message) || tc("Funscript Toolkit 尚未就绪", "Funscript Toolkit is not ready") }; }
     }
     function subscribe(g, cb) {
       const on = (ev, fn) => { try { const u = g.on(ev, fn); if (typeof u === "function") unsub.push(u); } catch (_) {} };
@@ -5691,9 +5703,22 @@
         "re18": fx ? "rgba(209,77,65,.18)" : a(X.t.re, 0.18),
         "bl60": fx ? "rgba(67,133,190,.6)" : a(X.t.bl, 0.6), "bl75": fx ? "rgba(67,133,190,.75)" : a(X.t.bl, 0.75),
       };
+      // 2.27.3 (design audit 2026-11-25): muted text read 3.4-4.0:1 at tx2 on the raised cards, the red-tinted
+      // run card and chosen tiles; nearly everything Lockdown draws is such a surface, so its muted text is
+      // Flexoki's grey #9F9D96 (4.5:1 or more there, measured) or, in another theme, tx2 lifted to 4.5:1 against the raise,
+      // the card and ui2 (as Performers Toolkit's --pt-tx2r). It comes after the tokens in the same sheet, so it
+      // wins on the same roots. The suite's tx2 itself is unchanged. With see-through panels on, the suite has
+      // lifted tx2 for the picture behind already: that one is kept.
+      const tx2r = ldGlassOn() ? "" : fx ? "#9F9D96"
+        : X.fit(X.t.tx2, [X.t.raise, X.t.ui, X.t.ui2], 4.5, X.contrast(X.t.bg, "#FFFFFF") > X.contrast(X.t.bg, "#000000"));
       return ".ld-nav, #ld-bar, #ld-veil, .ld-modal-back, .ld-modal, #ld-over, #ld-tip, #ld-toast, .ld-watched, .vjs-progress-holder[data-ld-free] { " +
-        Object.keys(v).map((k) => "--ld-" + k + ": " + v[k] + ";").join(" ") + " }";
+        Object.keys(v).map((k) => "--ld-" + k + ": " + v[k] + ";").join(" ") + " }" +
+        (tx2r ? "\n.ld-modal, #ld-bar, #ld-over, #ld-tip, .ld-holdchip { --ld-tx2r: " + tx2r + "; --sx-tx2: " + tx2r + "; }" : "");
     } });
+  // see-through panels on (MAINTENANCE 4.25c: <html data-sx-glass> or --sx-glass on <html>); the theme writes its CSS again when either changes
+  function ldGlassOn() {
+    try { const h = document.documentElement, a = h.getAttribute("data-sx-glass"), v = a != null && a !== "" ? a : getComputedStyle(h).getPropertyValue("--sx-glass"); return parseFloat(v) > 0; } catch (_) { return false; }
+  }
 
   // ═══ Styles ════════════════════════════════════════════════════════════════
 
@@ -5745,7 +5770,7 @@ body.ld-on .top-nav { visibility: hidden !important; }
 #ld-bar .ld-skips { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px; flex: none;
   background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); box-shadow: inset 0 2px 5px rgba(0,0,0,calc(.5*var(--sx-k))); }
 #ld-bar .ld-skips[hidden] { display: none; }
-#ld-bar .ld-skcap { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--sx-tx2); font-weight: 700; white-space: nowrap; }
+#ld-bar .ld-skcap { font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--sx-tx2); font-weight: 700; white-space: nowrap; }
 #ld-bar .ld-skips.ld-zero .ld-skcap { color: var(--sx-re-tx); }
 #ld-bar .ld-sktoks { display: inline-flex; gap: 3px; }
 #ld-bar .ld-sktok { width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
@@ -5836,11 +5861,11 @@ body.ld-checking #ld-veil { display: block; }
   text-align: center; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
 .ld-tile .ld-ico { width: 18px; height: 18px; margin-bottom: 1px; }
 .ld-tile b { font-size: 17px; color: var(--sx-hi); font-variant-numeric: tabular-nums; line-height: 1.15; }
-.ld-tile span { font-size: 10.5px; color: var(--sx-tx2); line-height: 1.25; overflow: hidden; text-overflow: ellipsis;
+.ld-tile span { font-size: 11.5px; color: var(--sx-tx2); line-height: 1.25; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; max-width: 100%; }
-.ld-wins { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 8px; font-size: 11px; color: var(--sx-tx2); }
+.ld-wins { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 8px; font-size: 11.5px; color: var(--sx-tx2); }
 .ld-wins .ld-long { margin-left: auto; }
-.ld-pill { font-size: 11px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--sx-ui3); color: var(--sx-tx1b);
+.ld-pill { font-size: 11.5px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--sx-ui3); color: var(--sx-tx1b);
   white-space: nowrap; line-height: 17px; }
 .ld-d-easy { color: var(--sx-gr); border-color: color-mix(in srgb, var(--sx-gr) 45%, transparent); }
 .ld-d-normal { color: var(--sx-ye); border-color: color-mix(in srgb, var(--sx-ye) 45%, transparent); }
@@ -5849,7 +5874,7 @@ body.ld-checking #ld-veil { display: block; }
 .ld-d-custom { color: var(--sx-pu); border-color: color-mix(in srgb, var(--sx-pu) 45%, transparent); }
 .ld-strip { display: flex; flex-wrap: wrap; gap: 3px; margin: 10px 0 2px; }
 .ld-strip .ld-ico { width: 14px; height: 14px; }
-.ld-total { font-size: 11px; color: var(--sx-tx2); margin: 6px 0 4px; }
+.ld-total { font-size: 11.5px; color: var(--sx-tx2); margin: 6px 0 4px; }
 .ld-rows { display: flex; flex-direction: column; gap: 2px; }
 .ld-row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; }
 .ld-row:hover { background: var(--sx-ui2); }
@@ -5866,13 +5891,13 @@ body.ld-checking #ld-veil { display: block; }
 .ld-lbpic .ld-lbduo.ld-lbn3 > .ld-lbinit, .ld-lbpic .ld-lbduo.ld-lbn4 > .ld-lbinit { font-size: 48px; }
 .ld-rmain { flex: 1; min-width: 0; }
 .ld-rname { display: block; color: var(--sx-tx); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ld-rname small { color: var(--sx-tx2); font-size: 11px; margin-left: 4px; }
+.ld-rname small { color: var(--sx-tx2); font-size: 11.5px; margin-left: 4px; }
 .ld-rsub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 5px; margin-top: 2px; }
-.ld-rsub em { font-style: normal; color: var(--sx-tx2); font-size: 11px; }
+.ld-rsub em { font-style: normal; color: var(--sx-tx2); font-size: 11.5px; }
 .ld-rend { text-align: right; flex: none; }
 .ld-rtime { display: block; font-variant-numeric: tabular-nums; color: var(--sx-tx1b); }
 .ld-row.gaveup .ld-rtime { color: var(--sx-re-tx); }
-.ld-rwhen { display: block; color: var(--sx-tx2); font-size: 11px; }
+.ld-rwhen { display: block; color: var(--sx-tx2); font-size: 11.5px; }
 .ld-more { margin-top: 6px; width: 100%; padding: 5px; background: none; border: 1px dashed var(--sx-ui3);
   border-radius: 6px; color: var(--sx-tx2); font: inherit; font-size: 12px; cursor: pointer; }
 .ld-more:hover { color: var(--sx-hi); border-color: var(--sx-tx3); }
@@ -5895,6 +5920,10 @@ body.ld-checking #ld-veil { display: block; }
 .ld-lock path { stroke: var(--sx-re); stroke-width: 1.6; }
 .ld-modal .ld-link { background: none; border: 0; padding: 0; color: var(--sx-bl-tx); font: inherit; font-size: 13px;
   cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+/* 2.27.3 (design audit 2026-11-25): the text buttons and the score's summary are 17-20px tall; a hit area
+   of 24px or more around them, the look unchanged */
+.ld-modal .ld-link, .ld-howscore summary { position: relative; }
+.ld-modal .ld-link::before, .ld-howscore summary::after { content: ""; position: absolute; inset: -4px -2px; }
 .ld-modal .ld-head .ld-link:first-of-type { margin-left: auto; }
 .ld-modal .ld-link:hover { text-decoration: underline; color: var(--sx-bl-tx); }
 .ld-modal .ld-danger { color: var(--sx-re-tx); }
@@ -5910,7 +5939,7 @@ body.ld-checking #ld-veil { display: block; }
   box-shadow: inset 0 2px 5px rgba(0,0,0,calc(.35*var(--sx-k))); padding: 11px 12px; margin-bottom: 8px; }
 .ld-step { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--sx-tx2); margin-bottom: 8px; }
 .ld-step i { width: 19px; height: 19px; border-radius: 50%; background: var(--sx-ui2); color: var(--sx-tx); font-style: normal;
-  font-size: 11px; display: inline-flex; align-items: center; justify-content: center; }
+  font-size: 11.5px; display: inline-flex; align-items: center; justify-content: center; }
 .ld-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
 .ld-choices.ld-four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .ld-choice { text-align: left; padding: 8px 10px; background: linear-gradient(180deg, var(--sx-ui2), var(--sx-ui)); color: var(--sx-tx);
@@ -5927,10 +5956,13 @@ body.ld-checking #ld-veil { display: block; }
   border-radius: 8px; }
 .ld-seg button { background: none; border: 0; color: var(--sx-tx2); padding: 4px 12px; font-size: 13px; cursor: pointer; }
 .ld-seg button.ld-on { background: var(--sx-ui3); color: var(--sx-hi); }
+/* 2.27.3 (design audit 2026-11-25): the segments are 22px tall; their hit area takes the strip's 2px padding */
+.ld-seg button { position: relative; }
+.ld-seg button::before { content: ""; position: absolute; inset: -2px 0; }
 .ld-seg.ld-mini { margin-top: 0; }
 .ld-seg.ld-mini button { padding: 2px 9px; font-size: 12px; }
 .ld-opts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 9px; font-size: 13px; }
-.ld-opts small { color: var(--sx-tx2b); font-size: 12px; }
+.ld-opts small { color: var(--sx-tx2); font-size: 12px; }
 .ld-stepper { display: inline-flex; align-items: center; border: 1px solid var(--sx-ui3); border-radius: 7px; overflow: hidden; }
 .ld-stepper button { background: var(--sx-ui); border: 0; border-radius: 0; color: var(--sx-tx1b); width: 26px; padding: 2px 0;
   font-size: 15px; cursor: pointer; }
@@ -5942,7 +5974,7 @@ body.ld-checking #ld-veil { display: block; }
 .ld-fine summary:hover { color: var(--sx-tx); }
 .ld-frow { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; }
 .ld-frow > span { flex: 1; min-width: 0; }
-.ld-frow small { color: var(--sx-tx2b); font-size: 12px; margin-left: 4px; }
+.ld-frow small { color: var(--sx-tx2); font-size: 12px; margin-left: 4px; }
 .ld-sw { flex: none; width: 26px; height: 15px; border-radius: 8px; background: var(--sx-ui3); position: relative; border: 0;
   cursor: pointer; padding: 0; }
 .ld-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%;
@@ -5954,7 +5986,7 @@ body.ld-checking #ld-veil { display: block; }
 .ld-search input { width: 100%; box-sizing: border-box; background: var(--sx-bg); color: var(--sx-tx); border: 1px solid var(--sx-deep);
   border-bottom-color: var(--sx-ui2); box-shadow: inset 0 2px 5px rgba(0,0,0,calc(.5*var(--sx-k)));
   border-radius: 8px; padding: 8px 10px 8px 32px; font: inherit; font-size: 14px; outline: none; }
-.ld-search input::placeholder { color: var(--sx-tx2b); }
+.ld-search input::placeholder { color: var(--sx-tx2); }
 .ld-search input:focus { border-color: var(--sx-re); }
 .ld-search.ld-small { flex: 0 1 150px; margin: 0 0 0 auto; }
 .ld-search.ld-small input { padding: 5px 8px 5px 28px; font-size: 12px; }
@@ -5969,6 +6001,8 @@ body.ld-checking #ld-veil { display: block; }
   .ld-choices[data-a="kinds"] .ld-a { display: none; }
   .ld-choices[data-a="kinds"] .ld-choice { padding: 8px 7px; }
   .ld-choices[data-a="kinds"] b { white-space: nowrap; font-size: 13px; gap: 5px; }
+  /* 2.27.3: on a phone "Performer" was wider than its tile and ran under the tick; the icon goes above the word */
+  .ld-choices[data-a="kinds"] .ld-tile3 b { flex-direction: column; align-items: flex-start; gap: 4px; }
   .ld-cond .ld-condtxt em { display: block; margin-left: 0; }
   .ld-pagehead .ld-headslim { order: 3; width: 100%; justify-content: flex-end; margin: 0; }
 }
@@ -5994,8 +6028,8 @@ body.ld-checking #ld-veil { display: block; }
 .ld-modal .ld-start:hover { filter: brightness(1.08); }
 .ld-modal .ld-start .ld-ico rect { fill: var(--sx-bg); }
 .ld-modal .ld-start .ld-ico path { stroke: var(--sx-bg); }
-.ld-foot { font-size: 11px; color: var(--sx-tx2b); text-align: center; margin-top: 8px; }
-.ld-modal .ld-foot .ld-soundbtn { font-size: 11px; display: inline; }
+.ld-foot { font-size: 11.5px; color: var(--sx-tx2); text-align: center; margin-top: 8px; }
+.ld-modal .ld-foot .ld-soundbtn { font-size: 11.5px; display: inline; }
 .ld-hhead { display: flex; align-items: center; margin-bottom: 8px; }
 .ld-hhead b { font-size: 14px; color: var(--sx-hi); }
 .ld-hhead .ld-link { margin-left: auto; }
@@ -6008,6 +6042,14 @@ body.ld-checking #ld-veil { display: block; }
   opacity: 0; min-width: 18px; white-space: nowrap; }
 .ld-row:hover .ld-rbtn, .ld-row:focus-within .ld-rbtn, .ld-row.ld-confirm .ld-del { opacity: 1; }
 .ld-rbtn:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 1px; }
+/* 2.27.3 (design audit 2026-11-25): History's row buttons were 21px tall and the remove one 20px wide */
+.ld-rbtn { position: relative; }
+.ld-rbtn::before { content: ""; position: absolute; inset: -2px 0; }
+.ld-rbtn.ld-del { min-width: 24px; }
+/* 2.27.3 (design audit 2026-11-25): one focus ring for every control Lockdown draws (most fell back to the
+   browser's own, the recommended cards had none); :where keeps it weak, so a rule with its own colour wins */
+:where(.ld-modal, #ld-bar, #ld-over, #ld-tip, #ld-toast) :is(button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--sx-bl); outline-offset: 2px; }
 /* rows worked like buttons (role="button"): the search's and sources' rows, the conditions */
 .ld-res[role="button"]:focus-visible, .ld-cond[role="button"]:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 1px; }
 .ld-again:hover { color: var(--sx-bl-tx); }
@@ -6035,7 +6077,7 @@ body.ld-checking #ld-veil { display: block; }
 .ld-chip .ld-ico { width: 12px; height: 12px; }
 .ld-chip.ld-on { background: var(--sx-ui2); background: color-mix(in srgb, var(--sx-re) 22%, var(--sx-ui2));
   border-color: color-mix(in srgb, var(--sx-re) 50%, transparent); box-shadow: inset 0 1px 0 rgba(255,255,255,.08); color: var(--sx-hi); }
-.ld-month { display: flex; align-items: center; font-size: 11px; color: var(--sx-tx2); padding: 12px 6px 4px;
+.ld-month { display: flex; align-items: center; font-size: 11.5px; color: var(--sx-tx2); padding: 12px 6px 4px;
   border-bottom: 1px solid var(--sx-ui3); margin-bottom: 2px; }
 .ld-month .ld-mcount { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; }
 .ld-month .ld-ico { width: 11px; height: 11px; }
@@ -6159,11 +6201,15 @@ body.ld-checking #ld-veil { display: block; }
 .ld-condtxt small { display: block; color: var(--sx-tx2); font-size: 11.5px; line-height: 1.35; margin-top: 1px; }
 .ld-pips { display: inline-flex; gap: 5px; }
 .ld-modal .ld-pip { width: 13px; height: 13px; padding: 0; border-radius: 50%; border: 1.5px solid var(--sx-tx3); background: none; cursor: pointer; }
+/* 2.27.3 (design audit 2026-11-25): the pips are 11px; their hit area (from inside the 1.5px border) is 16x25: the 5px gap shared, 25px
+   in height without overlapping a neighbour (the whole condition row is the full-size control) */
+.ld-modal .ld-pip { position: relative; }
+.ld-modal .ld-pip::before { content: ""; position: absolute; inset: -8.5px -4px; }
 .ld-modal .ld-pip:hover { border-color: var(--sx-or); }
 .ld-modal .ld-pip.ld-on { background: var(--sx-or); border-color: var(--sx-or); }
 .ld-noheat { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--sx-ui2); }
-.ld-noheat > span { color: var(--sx-tx2); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
-.ld-noheat small { color: var(--sx-tx2b); font-size: 11.5px; }
+.ld-noheat > span { color: var(--sx-tx2); font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+.ld-noheat small { color: var(--sx-tx2); font-size: 11.5px; }
 .ld-nhchip { display: inline-flex; align-items: center; gap: 6px; background: var(--sx-bg2); color: var(--sx-tx1b); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2);
   border-radius: 8px; padding: 4px 10px; cursor: pointer; font-size: 13px; }
 .ld-nhchip i { width: 12px; height: 12px; border-radius: 3px; border: 1.5px solid var(--sx-tx3); flex: none; }
@@ -6174,11 +6220,11 @@ body.ld-checking #ld-veil { display: block; }
 .ld-tagchip { display: inline-flex; align-items: center; gap: 4px; background: var(--sx-ui2); color: var(--sx-hi); border-radius: 8px; padding: 3px 4px 3px 10px; font-size: 13.5px; }
 .ld-tagchip button { background: none; border: 0; color: var(--sx-tx2); cursor: pointer; font-size: 15px; padding: 0 4px; }
 .ld-tagchip button:hover { color: var(--sx-re-tx); }
-.ld-tagjoin { color: var(--sx-re); font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.ld-tagjoin { color: var(--sx-re); font-size: 11.5px; font-weight: 700; text-transform: uppercase; }
 /* 2.3: presets above the setup, saving one under Start */
 .ld-presets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
 .ld-presets:empty { display: none; }
-.ld-plabel { color: var(--sx-tx2); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin-right: 4px; }
+.ld-plabel { color: var(--sx-tx2); font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin-right: 4px; }
 .ld-preset { display: inline-flex; align-items: center; background: var(--sx-ui); border: 1px solid var(--sx-line); border-top-color: var(--sx-ui3); border-radius: 8px; overflow: hidden; }
 .ld-pplay { background: none; border: 0; color: var(--sx-hi); font-size: 13.5px; padding: 4px 6px 4px 12px; cursor: pointer; }
 .ld-pplay:hover { color: var(--sx-paper); text-decoration: underline; text-underline-offset: 2px; }
@@ -6194,7 +6240,7 @@ body.ld-checking #ld-veil { display: block; }
 .ld-condsoff .ld-cond, .ld-condsoff .ld-noheat { opacity: .35; pointer-events: none; }
 .ld-ionote { margin: 0 0 8px; }
 .ld-rmeta i { color: var(--sx-tx2); font-style: normal; }
-.ld-tagmore { color: var(--sx-tx2b); font-size: 12px; }
+.ld-tagmore { color: var(--sx-tx2); font-size: 12px; }
 .ld-rcwho.ld-hero { gap: 16px; align-items: center; }
 .ld-rcwho.ld-hero b { font-size: 20px; }
 /* 2.16: how the score works, folded */
@@ -6243,7 +6289,7 @@ body.ld-checking #ld-veil { display: block; }
 .ld-pcbar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--sx-cy); }
 .ld-handfoot { margin: 8px 0 0; font-size: 11.5px; }
 .ld-handpage { margin: 12px 0; }
-.ld-handhead { display: flex; align-items: center; gap: 6px; color: var(--sx-tx2); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 6px; }
+.ld-handhead { display: flex; align-items: center; gap: 6px; color: var(--sx-tx2); font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 6px; }
 .ld-handpage .ld-pcs { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 /* 2.16: the run page's way out, big; pace; the round */
 .ld-lvgoal { margin: 12px 0 4px; padding: 12px 14px; border-radius: 12px; background: var(--sx-bg2); border: 1px solid var(--sx-deep);
@@ -6263,11 +6309,11 @@ body.ld-checking #ld-veil { display: block; }
 .ld-recchip { padding: 3px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; color: var(--sx-ye);
   background: color-mix(in srgb, var(--sx-ye) 14%, var(--sx-ui)); border: 1px solid color-mix(in srgb, var(--sx-ye) 40%, transparent); }
 .ld-storybox:empty { display: none; }
-.ld-storyhead { color: var(--sx-tx2); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin: 12px 0 4px; }
+.ld-storyhead { color: var(--sx-tx2); font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin: 12px 0 4px; }
 .ld-story { margin: 0; padding-left: 22px; font-size: 13px; color: var(--sx-tx2); max-height: 190px; overflow: auto; }
 .ld-story li { padding: 2px 0; }
 .ld-story li span { float: right; font-variant-numeric: tabular-nums; color: var(--sx-tx2); margin-left: 8px; }
-.ld-story .ld-storymore { list-style: none; color: var(--sx-tx2b); }
+.ld-story .ld-storymore { list-style: none; color: var(--sx-tx2); }
 /* 2.26.0: History's What you skip (Most skipped, Stayed longest) and the run page's last-O line */
 .ld-learn { margin-top: 14px; padding: 14px; border-radius: 12px; background: var(--sx-ui); background: linear-gradient(180deg, var(--sx-raise) 0, var(--sx-ui) 64px);
   border: 1px solid var(--sx-line); border-top-color: var(--sx-edge); box-shadow: var(--sx-sh); }
@@ -6289,7 +6335,7 @@ body.ld-checking #ld-veil { display: block; }
 .ld-resbtns .ld-link { white-space: nowrap; flex: none; }
 /* 2.16: History as a table */
 .ld-htable { width: 100%; border-collapse: collapse; font-size: 13px; }
-.ld-htable th { text-align: left; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--sx-tx2);
+.ld-htable th { text-align: left; font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--sx-tx2);
   padding: 6px 8px; border-bottom: 1px solid var(--sx-line); white-space: nowrap; }
 .ld-htable td { padding: 7px 8px; border-bottom: 1px solid var(--sx-deep); vertical-align: middle; }
 .ld-htable tr.ld-row { display: table-row; }
@@ -6337,17 +6383,17 @@ body.ld-checking #ld-veil { display: block; }
 @media (max-width: 640px) { .ld-htable .ld-hopt { display: none; } .ld-htable td, .ld-htable th { padding: 6px 4px; } }
 /* 2.24.0: a group of three or four: the first two faces and +N */
 .ld-pf2 { position: relative; }
-.ld-pfmore { position: absolute; right: -4px; bottom: -4px; z-index: 2; min-width: 20px; padding: 1px 5px; border-radius: 8px; background: var(--sx-ui2); color: var(--sx-tx); font-size: 11px; font-weight: 700; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,calc(.5*var(--sx-k))); }
+.ld-pfmore { position: absolute; right: -4px; bottom: -4px; z-index: 2; min-width: 20px; padding: 1px 5px; border-radius: 8px; background: var(--sx-ui2); color: var(--sx-tx); font-size: 11.5px; font-weight: 700; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,calc(.5*var(--sx-k))); }
 /* 2.14: a duo's chips carry their faces; Pair with someone and who goes well with them */
 .ld-tagchip .ld-pf { margin-left: -6px; }
 .ld-pairrow { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 6px 2px 2px; }
 .ld-pairrow .ld-hint { margin: 0; }
-.ld-matehead { color: var(--sx-tx2); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin: 10px 2px 6px; }
+.ld-matehead { color: var(--sx-tx2); font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin: 10px 2px 6px; }
 .ld-tagmode { display: flex; align-items: center; gap: 10px; margin: 2px 2px 4px; }
 .ld-tagmode .ld-hint { margin: 0; }
 .ld-timebox input.ld-time { width: 92px; text-align: center; background: var(--sx-bg2); color: var(--sx-hi); border: 0; font: inherit; font-weight: 600; padding: 4px 6px; outline: none; }
 .ld-timebox input.ld-time:focus { box-shadow: inset 0 0 0 1px var(--sx-re); }
-.ld-condheat { text-align: right; color: var(--sx-tx2b); font-variant-numeric: tabular-nums; font-weight: 600; }
+.ld-condheat { text-align: right; color: var(--sx-tx2); font-variant-numeric: tabular-nums; font-weight: 600; }
 .ld-cond.ld-on .ld-condheat { color: var(--sx-or); }
 .ld-rcheat { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 8px; background: var(--sx-bg); margin-bottom: 10px; }
 .ld-rcheat .ld-bigflame .ld-ico { width: 30px; height: 30px; }
@@ -6373,6 +6419,14 @@ body.ld-checking #ld-veil { display: block; }
 /* While locked the bar reads blue = watched, grey = not, the dot = here: the
    played-so-far fill would cover the watched parts behind the playhead. */
 body.ld-on .video-js .vjs-play-progress { background: transparent !important; }
+/* 2.27.4 (user): the buffered part is blue too (Flexoki and Stash paint it
+   in a blue), so watched and merely loaded read the same. While locked it is
+   a quiet grey, and the watched parts are solid blue standing a little
+   proud of the track, so only they read as blue. The suite tokens are
+   scoped to Lockdown's own elements, so the grey carries its fallback. */
+body.ld-on .video-js .vjs-load-progress, body.ld-on .video-js .vjs-load-progress div {
+  background: color-mix(in srgb, var(--sx-tx2, gray) 28%, transparent) !important; }
+body.ld-on .ld-watched i { top: -2px; bottom: -2px; border-radius: 2px; box-shadow: 0 0 0 1px var(--ld-bl75); }
 /* 2.13.0 (user): No fast-forward hides the frames ahead too: the sprite
    picture over the timeline on hover (Stash's vttThumbnails plugin, which
    shows it by inline opacity and background) and the scrubber strip under
@@ -6441,7 +6495,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-moments .ld-ico { width: 13px; height: 13px; color: var(--sx-ma); flex: none; }
 .ld-moments a.ld-mlink { color: var(--sx-hi); text-decoration: none; border-bottom: 1px dotted var(--sx-tx2); }
 .ld-moments a.ld-mlink:hover { color: var(--sx-ma-l); border-bottom-color: var(--sx-ma); }
-.ld-moments > i { color: var(--sx-tx2b); font-style: normal; }
+.ld-moments > i { color: var(--sx-tx2); font-style: normal; }
 .ld-resmoments { background: var(--sx-bg2); border: 1px solid var(--sx-ui2); border-radius: 10px; padding: 8px 12px; margin-top: 10px; }
 .ld-resmoments .ld-moments { margin: 0; font-size: 12.5px; }
 .ld-live [data-a="lvmoments"] .ld-moments { margin: -4px 0 10px; }
@@ -6450,7 +6504,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 /* 2.12: a full overtime holds the lock (green: banked); the hidden target's
    hint and its reveal; Toy in charge (magenta, the suite's intimate colour):
    the bar's Start the toy, the run page's card, the setup's pickers, and the
-   condition shown off without Intiface Sync 1.49 */
+   condition shown off without Funscript Toolkit 1.49 */
 #ld-bar .ld-otfull { color: var(--sx-gr-tx); white-space: nowrap; }
 #ld-bar .ld-otfull small { color: var(--sx-tx2); font-size: 12px; }
 #ld-bar .ld-hint3 { color: var(--sx-tx2); font-size: 12px; margin-left: 4px; }
@@ -6460,6 +6514,11 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-spin .ld-lockres { display: inline-flex; align-items: center; gap: 10px; margin: 8px auto 0; padding: 6px 12px 6px 6px; border-radius: 10px;
   background: color-mix(in srgb, var(--sx-pu) 16%, var(--sx-ui)); border: 1px solid color-mix(in srgb, var(--sx-pu) 45%, transparent); color: var(--sx-tx); font-size: 13px; text-align: left; }
 .ld-spin .ld-lockres b { color: var(--sx-pu-tx); }
+/* 2.27.4: End lock-in, a quiet text button on the card and the popover row */
+.ld-lockend { position: relative; background: none; border: 0; padding: 2px 4px; margin-left: auto; font: inherit; font-size: 12px;
+  color: var(--sx-tx2); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; white-space: nowrap; }
+.ld-lockend::before { content: ""; position: absolute; inset: -4px -2px; }
+.ld-lockend:hover { color: var(--sx-re-tx, var(--sx-re)); }
 /* 2.27.0: the Lock in chooser: one big button per performer, their picture on top */
 .ld-modal .ld-lkgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; margin: 4px 0 2px; }
 .ld-modal .ld-lkopt { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 8px 10px; min-height: 44px; cursor: pointer; color: var(--sx-tx);
@@ -6515,17 +6574,18 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 @media (max-width: 600px) { #ld-bar .ld-links a { display: none; } }
 @media (max-width: 480px) { #ld-bar .ld-gulong { display: none; } }
 @media (max-width: 340px) { #ld-bar .ld-bwho { display: none; } }
-.ld-rpics { display: block; margin-top: 2px; font-size: 11px; color: var(--sx-bl-tx); }
+.ld-rpics { display: block; margin-top: 2px; font-size: 11.5px; color: var(--sx-bl-tx); }
 .ld-lvpicn { color: var(--sx-bl-tx); font-size: 13px; margin: -4px 0 8px; font-variant-numeric: tabular-nums; }
 .ld-lvpicn:empty { display: none; }
 .ld-recs { margin-top: 12px; border-top: 1px solid var(--sx-ui2); padding-top: 10px; }
 .ld-rechead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
-.ld-rechead .ld-plabel { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--sx-tx2); margin-right: 2px; }
+.ld-rechead .ld-plabel { font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--sx-tx2); margin-right: 2px; }
 .ld-rechead .ld-filters { margin: 0; }
 .ld-reclist { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; }
 .ld-reccard { display: flex; align-items: center; gap: 10px; text-align: left; padding: 6px 8px; border-radius: 8px; cursor: pointer;
   background: var(--sx-bg2); border: 1px solid var(--sx-ui2); color: var(--sx-tx); font: inherit; min-width: 0; }
-.ld-reccard:hover, .ld-reccard:focus-visible { border-color: var(--sx-ui3); background: var(--sx-ui); outline: none; }
+.ld-reccard:hover, .ld-reccard:focus-visible { border-color: var(--sx-ui3); background: var(--sx-ui); }
+.ld-reccard:hover { outline: none; }
 .ld-reccard.ld-sel { border-color: var(--sx-re); background: color-mix(in srgb, var(--sx-re) 12%, var(--sx-ui)); }
 .ld-reccard > span:last-child { display: flex; flex-direction: column; min-width: 0; }
 .ld-reccard b { color: var(--sx-hi); font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -6544,7 +6604,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-lbic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .ld-lb button, .ld-lb a { font: inherit; color: inherit; }
 .ld-lbhead { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.ld-lbkicker, .ld-lbcapt { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; font-weight: 700; color: var(--sx-tx2); }
+.ld-lbkicker, .ld-lbcapt { font-size: 11.5px; letter-spacing: .14em; text-transform: uppercase; font-weight: 700; color: var(--sx-tx2); }
 .ld-lbkicker { color: var(--sx-ye-tx); }
 .ld-modal .ld-lbtitle { margin: 2px 0; font-size: 30px; font-weight: 800; color: var(--sx-hi); letter-spacing: -.01em; line-height: 1.15; }
 .ld-lbsubl { font-size: 13px; color: var(--sx-tx2); }
@@ -6571,7 +6631,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-lbway { color: var(--wt); background: color-mix(in srgb, var(--w) 16%, var(--sx-bg2)); border-color: color-mix(in srgb, var(--w) 45%, transparent); }
 .ld-lbway.ld-onpic { color: var(--sx-paper); background: rgba(16,15,15,.85); border-color: var(--w); }
 .ld-lbway.ld-onpic::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--w); }
-.ld-lbcond { font-size: 11px; color: var(--sx-tx1b); background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2);
+.ld-lbcond { font-size: 11.5px; color: var(--sx-tx1b); background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2);
   border-radius: 6px; padding: 1px 7px; white-space: nowrap; }
 /* the heat meter: one segment a point of heat, as long as the most heat a run can have */
 .ld-lbheat { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -6616,7 +6676,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   background: repeating-linear-gradient(135deg, rgba(255,255,255,.03) 0 12px, transparent 12px 24px), linear-gradient(165deg, color-mix(in srgb, var(--sx-pu-d) 55%, var(--sx-bg2)), var(--sx-bg2)); }
 .ld-lbtag b { font-size: 13px; line-height: 1.05; font-weight: 800; color: var(--sx-hi); overflow-wrap: break-word; max-width: 100%; }
 .ld-lbtag.ld-big { align-items: flex-start; text-align: left; padding: 22px 22px 80px; gap: 10px; }
-.ld-lbtag.ld-big small { font-size: 11px; letter-spacing: .24em; color: var(--sx-tx1b); font-weight: 700; text-transform: uppercase; }
+.ld-lbtag.ld-big small { font-size: 11.5px; letter-spacing: .24em; color: var(--sx-tx1b); font-weight: 700; text-transform: uppercase; }
 .ld-lbtag.ld-big b { font-size: 40px; line-height: 1.02; letter-spacing: -.02em; }
 .ld-lbcap { position: absolute; left: 0; right: 0; bottom: 0; padding: 40px 14px 12px; background: linear-gradient(180deg, transparent, rgba(16,15,15,.92)); }
 .ld-lbcap b { display: block; font-size: 20px; font-weight: 700; color: var(--sx-paper); line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6627,7 +6687,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-p1 .ld-lbmedal { width: 54px; height: 54px; font-size: 24px; background: radial-gradient(circle at 35% 30%, var(--ld-gold-l), var(--ld-gold) 60%, var(--ld-gold-d)); }
 .ld-p3 .ld-lbmedal { background: radial-gradient(circle at 35% 30%, var(--ld-bronze-l), var(--ld-bronze) 60%, var(--ld-bronze-d)); }
 .ld-lbpic .ld-lbway { position: absolute; right: 10px; top: 12px; }
-.ld-lbpb, .ld-lbnew { font-size: 11px; font-weight: 700; border-radius: 6px; padding: 2px 8px; white-space: nowrap; }
+.ld-lbpb, .ld-lbnew { font-size: 11.5px; font-weight: 700; border-radius: 6px; padding: 2px 8px; white-space: nowrap; }
 .ld-lbpb { position: absolute; left: 10px; top: 72px; color: var(--sx-on); background: var(--ld-gold-l); }
 .ld-lbnew { color: var(--sx-on); background: var(--sx-bl); }
 .ld-lbpic .ld-lbnew { position: absolute; right: 10px; top: 42px; }
@@ -6690,7 +6750,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-lbmain { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .ld-lbname { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .ld-lbname b { font-size: 16px; color: var(--sx-hi); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.ld-lbname small { font-size: 11px; color: var(--sx-tx2); }
+.ld-lbname small { font-size: 11.5px; color: var(--sx-tx2); }
 .ld-lbchips { display: flex; gap: 6px; flex-wrap: wrap; }
 .ld-lbsmall { font-size: 12px; color: var(--sx-tx2); }
 .ld-lbhot .ld-lbheat em { margin-left: 0; font-size: 12px; }
@@ -6698,8 +6758,8 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-lbhot .ld-lbflame { width: 14px; height: 14px; }
 .ld-lbpts { display: flex; flex-direction: column; gap: 7px; }
 .ld-lbpts b { font-size: 24px; font-weight: 800; color: var(--sx-hi); font-variant-numeric: tabular-nums; text-align: right; line-height: 1; }
-.ld-lbpts small { font-size: 11px; color: var(--sx-tx2); text-align: right; }
-.ld-lbpts .ld-lbph { display: none; font-style: normal; font-size: 11px; font-weight: 600; color: var(--sx-or-tx); text-align: right; }
+.ld-lbpts small { font-size: 11.5px; color: var(--sx-tx2); text-align: right; }
+.ld-lbpts .ld-lbph { display: none; font-style: normal; font-size: 11.5px; font-weight: 600; color: var(--sx-or-tx); text-align: right; }
 .ld-lbbar { display: block; height: 6px; border-radius: 3px; background: var(--sx-bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; }
 .ld-lbbar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--sx-re-d), var(--sx-re-tx)); }
 .ld-lbbar.ld-lbbar2 { display: none; }
@@ -6724,7 +6784,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-lbfacts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .ld-lbfact { background: var(--sx-ui); border-radius: 9px; padding: 8px 10px; min-width: 0; }
 .ld-lbfact b { display: block; font-size: 17px; font-weight: 700; color: var(--sx-hi); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ld-lbfact span { font-size: 11px; color: var(--sx-tx2); }
+.ld-lbfact span { font-size: 11.5px; color: var(--sx-tx2); }
 .ld-lbmom { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
 .ld-lbmom span { color: var(--sx-tx1b); }
 .ld-lb .ld-lbmom a { color: var(--sx-bl-tx); text-decoration: none; }
@@ -6788,7 +6848,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   .ld-lbbar.ld-lbbar2 { display: block; height: 3px; margin-top: 3px; }
   .ld-lbpts b { font-size: 18px; }
   .ld-lbpts .ld-lbph { display: block; }
-  .ld-lb .ld-lbrow .ld-lbtag b { font-size: 10px; }
+  .ld-lb .ld-lbrow .ld-lbtag b { font-size: 11.5px; }
   .ld-lbfacts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ld-lbempty .ld-lbpodrow { gap: 8px; }
   .ld-lbghost { width: 90px; height: 120px; font-size: 28px; }
@@ -6851,11 +6911,12 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-pf2-h.ld-pfn3 > .ld-pf + .ld-pf, .ld-pf2-h.ld-pfn4 > .ld-pf + .ld-pf { margin-left: -9px; }
 .ld-pf2-xs.ld-pfn3 > .ld-pf + .ld-pf, .ld-pf2-xs.ld-pfn4 > .ld-pf + .ld-pf { margin-left: -7px; }
 .ld-pf2-xxs > .ld-pf + .ld-pf { margin-left: -5px; }
-.ld-cap { display: block; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--sx-tx2); }
+.ld-cap { display: block; font-size: 11.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--sx-tx2); }
 .ld-cap.ld-capre { color: var(--sx-re-tx); }
 .ld-muted { color: var(--sx-tx2); }
 .ld-hi { color: var(--sx-hi) !important; }
-.ld-orange { color: var(--sx-or) !important; }
+/* 2.27.3: orange as text is its -tx step (4.5:1 on the run card; the 400 was 4.49) */
+.ld-orange { color: var(--sx-or-tx, var(--sx-or)) !important; }
 .ld-cyan { color: var(--sx-cy) !important; }
 .ld-modal .ld-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap;
   background: linear-gradient(180deg, var(--sx-ui2), var(--sx-ui)); color: var(--sx-tx); border: 1px solid var(--sx-line2); border-top-color: var(--sx-ui3);
@@ -6943,7 +7004,9 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-modal button.ld-pcard[disabled] { cursor: default; }
 .ld-pcard.ld-off { opacity: .5; border-top-color: var(--sx-ui3); }
 .ld-pcard.ld-off .ld-pkind, .ld-pcard.ld-off .ld-pico { color: var(--sx-tx2); }
-.ld-pkind { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--c); font-weight: 700; }
+/* 2.27.3 (design audit): the kind's colour lifted a little toward the headings' colour, as text it read
+   4.0:1 (magenta) and 4.3:1 (orange) on the card's lit top */
+.ld-pkind { font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--c); color: color-mix(in srgb, var(--c) 78%, var(--sx-hi)); font-weight: 700; }
 .ld-pico { width: 34px; height: 34px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; flex: none;
   color: var(--c); background: color-mix(in srgb, var(--c) 18%, var(--sx-bg2)); }
 .ld-pico .ld-ico { width: 18px; height: 18px; }
@@ -6960,6 +7023,8 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-pnopic .ld-ico { width: 38px; height: 38px; opacity: .8; }
 .ld-gif { position: absolute; top: 6px; left: 6px; font-size: 10px; font-weight: 800; letter-spacing: .04em; padding: 1px 5px; border-radius: 6px;
   background: rgba(16,15,15,.82); color: var(--sx-paper); }
+/* 2.27.3: a 25px hit area around the 19px remove button (::before) */
+.ld-modal .ld-px::before { content: ""; position: absolute; inset: -3px; }
 .ld-modal .ld-px { position: absolute; top: 8px; right: 8px; z-index: 1; display: inline-flex; padding: 3px; border: 0; border-radius: 6px; cursor: pointer;
   color: var(--sx-tx2); background: color-mix(in srgb, var(--sx-bg2) 70%, transparent); }
 .ld-modal .ld-px:hover { color: var(--sx-re-tx); }
@@ -7145,7 +7210,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 #ld-bar .ld-handbtn.ld-hasready { border-color: color-mix(in srgb, var(--sx-ma) 50%, var(--sx-line)); }
 #ld-bar .ld-handbtn.ld-open { color: var(--sx-hi); border-color: color-mix(in srgb, var(--sx-ma) 60%, transparent); background: color-mix(in srgb, var(--sx-ma) 22%, var(--sx-ui)); }
 #ld-bar .ld-handn { position: absolute; top: -6px; right: -6px; min-width: 17px; height: 17px; padding: 0 4px; box-sizing: border-box; border-radius: 6px;
-  background: var(--sx-ma); color: var(--sx-on); font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+  background: var(--sx-ma); color: var(--sx-on); font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
 #ld-bar .ld-handn[hidden] { display: none; }
 #ld-bar .ld-handbtn.ld-pulse .ld-handn { animation: ld-flashin .5s ease-out; }
 /* 2.21: the hand beside the skips: a well of card-shaped slots, kind by kind.
@@ -7766,12 +7831,12 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
           跳过配额）。</li>
         <li><b>瞬间。</b> 在一盘中给某个场景添加标记，且你已看过它 2 分钟，就算作你找到的一个瞬间：
           每个场景一个，每盘五个。有跳过配额时，它给该场景多一次跳过。这一盘会列出它们，并链接到对应位置。</li>
-        <li><b>牌。</b> 每看满 10 分钟会来一张「坚持」牌：盯着画面 2 分钟（+30），或 Stay 5 / Stay 10——在同一个场景停留那么久
+        <li><b>牌。</b> 每看满 10 分钟会来一张「坚持」牌：盯着画面 2 或 5 分钟（+30 / +75），或 Stay 5 / Stay 10——在同一个场景停留那么久
           （+40 / +100；中途打开别的场景会丢掉这张牌，场景放完则重播）。标签牌（你的收藏标签或你挑的标签）
           会打开一个带该标签的场景，10 分钟后回来。有跳过配额时，每 10 分钟来一张跳过牌（最多 3 张）：
           给跳过次数用尽的场景再补一次，或每张留到出局 +15。对局后段还会有「竞赛」：播放它，然后在
           3 分钟内射出来 +100，否则 −50。锁 2 至 4 人时，过了三分之一会来「锁定牌」：选你更倚重的那一位，
-          从此只发他的场景，在他身上每分钟 +2，留到出局再 +50（打开别人的场景会破掉它，已得的分不扣）。</li>
+          从此只发他的场景，在他身上每分钟 +2，留到出局再 +50；其余人的场景会被关闭，直到你按「结束锁定牌」结束（已得的分不扣）。</li>
         <li><b>卡住了？</b> 在顶栏里长按 <i>放弃</i> 5 秒。会记为一次放弃；前 2 分钟内则算取消，什么都不记。</li></ol>
       <button class="ld-link" data-a="gotit">知道了</button></div>`, `<div class="ld-guide" data-a="guide">
       <b>How a run works</b>
@@ -7796,12 +7861,12 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
         <li><b>Moments.</b> Add a marker to a scene during a run, once you've watched 2 minutes of it, and it counts as a
           moment you found: one per scene, five per run. With a Skip budget it gives that scene one more skip. The run
           lists them, linked to the spot.</li>
-        <li><b>Cards.</b> A hold card comes every 10 minutes watched: eyes on the screen for 2 minutes of playing (+30), or Stay 5 / Stay 10,
+        <li><b>Cards.</b> A hold card comes every 10 minutes watched: eyes on the screen for 2 or 5 minutes of playing (+30 / +75), or Stay 5 / Stay 10,
           that long on one scene (+40 / +100; opening another scene loses the card, if the scene ends it plays again). Tag cards (your favourite tags, or the ones you pick)
           open a scene with that tag and come back after 10 minutes watched. With a Skip budget, a skip card comes every 10 minutes (3 at most):
           one more skip on a scene that is out of them, or +15 each kept to the end. Late in the run comes the Race: play it, then finish within
           3 minutes for +100, or lose 50. With 2 to 4 performers, a third of the way in comes Lock in: pick the one you lean on, only their
-          scenes are dealt, +2 a minute on them and +50 if you keep it (another performer's scene breaks it, nothing lost).</li>
+          scenes are dealt, +2 a minute on them and +50 if you keep it; the others' scenes are closed until you end it (End lock-in, nothing earned is lost).</li>
         <li><b>Stuck?</b> Hold <i>Give up</i> in the bar for 5 seconds. It counts as a give-up; in the first 2 minutes it is a cancel and counts for nothing.</li></ol>
       <button class="ld-link" data-a="gotit">Got it</button></div>`);
 
@@ -7870,7 +7935,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       <div data-a="guidebox">${prefs().guideSeen ? "" : guideHtml()}</div>
       <div class="ld-presets" data-a="presets"></div>
       <div class="ld-setup"><div class="ld-setupmain">
-      <section class="ld-card ld-stepc" data-step="1"><div class="ld-sh"><span class="ld-snum" data-a="num1">1</span><span class="ld-stitle">${tc("你被锁给了谁？", "Who are you locked to?")}</span>
+      <section class="ld-card ld-stepc" data-step="1"><div class="ld-sh"><span class="ld-snum" data-a="num1">1</span><span class="ld-stitle" role="heading" aria-level="3">${tc("你要锁给谁？", "Who are you locked to?")}</span>
           <span class="ld-ssum" data-a="sum1"></span></div>
         <div class="ld-choices ld-tiles3" data-a="kinds">${Object.keys(KINDS).map((k) =>
           `<button class="ld-choice ld-tile3" data-k="${k}"><b>${KIND_ICON[k]} <span>${kindTile()[k][0]}</span></b><small>${kindTile()[k][1]}</small>${TICK_HTML}</button>`).join("")}</div>
@@ -7881,27 +7946,27 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
           <div class="ld-hint">${tc("按下开始后轮盘转动。", "The wheel spins when you press Start.")}</div></div>
         <div class="ld-recs" data-a="recs" hidden></div>
       </section>
-      <section class="ld-card ld-stepc" data-step="2"><div class="ld-sh"><span class="ld-snum" data-a="num2">2</span><span class="ld-stitle">${tc("你怎么出去？", "How do you get out?")}</span>
+      <section class="ld-card ld-stepc" data-step="2"><div class="ld-sh"><span class="ld-snum" data-a="num2">2</span><span class="ld-stitle" role="heading" aria-level="3">${tc("你怎么出局？", "How do you get out?")}</span>
           <span class="ld-ssum" data-a="sum2"></span></div>
         <div class="ld-choices ld-tiles3" data-a="goals">${Object.entries(goalInfo()).map(([k, [t, , ico]]) =>
           `<button class="ld-choice ld-tile3" data-g="${k}"><b>${ico} ${t}</b><small>${goalTile()[k]}</small>${TICK_HTML}</button>`).join("")}</div>
         <div class="ld-opts ld-optwell" data-a="goalopt"></div>
         <div class="ld-hint" data-a="goalhint"></div></section>
-      <section class="ld-card ld-stepc" data-step="3"><div class="ld-sh"><span class="ld-snum" data-a="num3">3</span><span class="ld-stitle">${tc("热度", "Heat")}</span>
-          <span class="ld-ssum"><span class="ld-heatsum" data-a="heatsum"></span><button class="ld-link ld-clearheat" data-a="clearheat">${tc("清除", "Clear")}</button></span></div>
+      <section class="ld-card ld-stepc" data-step="3"><div class="ld-sh"><span class="ld-snum" data-a="num3">3</span><span class="ld-stitle" role="heading" aria-level="3">${tc("热度", "Heat")}</span>
+          <span class="ld-ssum"><span class="ld-heatsum" data-a="heatsum"></span><button class="ld-link ld-clearheat" data-a="clearheat">${tc("清空", "Clear")}</button></span></div>
         <div class="ld-heatbar" data-a="heatbar"></div>
         <div class="ld-hint">${tc("条件让对局更难；每点热度给分数加 20%。点一下条件升一档，或点某个点直接选那一档。", `Conditions make the run harder; each point of heat adds 20% to your score. Click a condition to
           raise it a rank, or a dot to pick its rank.`)}</div>
         <div class="ld-conds" data-a="conds"></div></section>
-      <section class="ld-card ld-stepc" data-step="4"><div class="ld-sh"><span class="ld-snum" data-a="num4">4</span><span class="ld-stitle">${tc("你手里的牌", "Cards in your hand")}</span>
-          <span class="ld-ssum" data-a="sum4">${tc("对局中想用时再打出", "play them when you like during the run")}</span></div>
+      <section class="ld-card ld-stepc" data-step="4"><div class="ld-sh"><span class="ld-snum" data-a="num4">4</span><span class="ld-stitle" role="heading" aria-level="3">${tc("你的手牌", "Cards in your hand")}</span>
+          <span class="ld-ssum" data-a="sum4">${tc("对局中想打时再打", "play them when you like during the run")}</span></div>
         <div class="ld-pcards" data-a="cardtags"></div>
         <div class="ld-cardadd" data-a="cardaddbox" hidden><div class="ld-search">${SEARCH}<input data-a="cardq" placeholder="${tc("搜索要加为标签牌的标签", "Search a tag to add as a card")}" autocomplete="off" spellcheck="false" aria-label="${tc("搜索要加为标签牌的标签", "Search a tag to add as a card")}"></div>
           <div class="ld-results" data-a="cardres"></div></div>
         <div class="ld-cardfoot" data-a="cardfoot"></div></section>
       </div>
-      <aside class="ld-runcard" aria-label="${tc("你的这一盘", "Your run")}">
-        <div class="ld-cap">${tc("你的这一盘", "Your run")}</div>
+      <aside class="ld-runcard" aria-label="${tc("你的对局", "Your run")}">
+        <div class="ld-cap" role="heading" aria-level="3">${tc("你的对局", "Your run")}</div>
         <div class="ld-rcwho ld-hero" data-a="rcwho"></div>
         <div class="ld-rcheat"><div class="ld-rct"><span class="ld-bigflame">${FLAME}</span><b data-a="heat">0</b><small>${tc("热度", "heat")}</small></div>
           <div class="ld-rct ld-rcx"><b data-a="mult">×1</b><small>${tc("分数", "score")}</small></div></div>
@@ -8076,13 +8141,13 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       if (!el) return;
       recountCards();
       const list = cardList(), t = cardTarget(), by = cardCounts.by, io = pickedImageOnly(), none = noTagCards();
-      const hold = HOLD_KINDS.eyes, s5 = HOLD_KINDS.stay5, s10 = HOLD_KINDS.stay10;
+      const hold = HOLD_KINDS.eyes, e5 = HOLD_KINDS.eyes5, s5 = HOLD_KINDS.stay5, s10 = HOLD_KINDS.stay10;
       const stays = !(S.conds && ((S.conds.one && S.goal === "timer") || S.conds.stay));
       // 2.19: the deal brings Eyes on screen or a Stay card
       let h = `<div class="ld-pcard ld-pchold${io ? " ld-off" : ""}" style="--c:var(--sx-cy)"><span class="ld-pkind">${tc("坚持牌", "Hold cards")}</span><span class="ld-pico">${COND_ICON.eyes}</span>` +
         `<span class="ld-pcname">${stays ? tc("盯着画面 或 停留", "Eyes on screen or Stay") : escapeHtml(hold.name)}</span><span class="ld-pmeta">${io ? tc("图片对局没有牌", "No cards in a run of images")
-          : stays ? tc(`盯着画面 ${Math.round(hold.ms / 60000)} 分钟，+${hold.pts}。在同一场景停留 5／10 分钟：守住 +${s5.pts}／+${s10.pts}。每看满 ${HOLD_EVERY_MS / 60000} 分钟发一张。`, `Eyes: ${Math.round(hold.ms / 60000)} min, +${hold.pts}. Stay 5 / 10 on one scene: +${s5.pts} / +${s10.pts} if you stay. One every ${HOLD_EVERY_MS / 60000} min watched.`)
-          : tc(`坚持 ${Math.round(hold.ms / 60000)} 分钟，+${hold.pts}。每看满 ${HOLD_EVERY_MS / 60000} 分钟发一张，保留 ${HOLD_LASTS_MS / 60000} 分钟。`, `${Math.round(hold.ms / 60000)} min of playing, +${hold.pts}. One every ${HOLD_EVERY_MS / 60000} min watched, kept ${HOLD_LASTS_MS / 60000} min.`)}</span></div>`;
+          : stays ? tc(`盯着画面 ${Math.round(hold.ms / 60000)}／${Math.round(e5.ms / 60000)} 分钟，+${hold.pts}／+${e5.pts}。在同一场景停留 5／10 分钟：守住 +${s5.pts}／+${s10.pts}。每看满 ${HOLD_EVERY_MS / 60000} 分钟发一张。`, `Eyes: ${Math.round(hold.ms / 60000)} / ${Math.round(e5.ms / 60000)} min, +${hold.pts} / +${e5.pts}. Stay 5 / 10 on one scene: +${s5.pts} / +${s10.pts} if you stay. One every ${HOLD_EVERY_MS / 60000} min watched.`)
+          : tc(`坚持 ${Math.round(hold.ms / 60000)}／${Math.round(e5.ms / 60000)} 分钟，+${hold.pts}／+${e5.pts}。每看满 ${HOLD_EVERY_MS / 60000} 分钟发一张，保留 ${HOLD_LASTS_MS / 60000} 分钟。`, `${Math.round(hold.ms / 60000)} or ${Math.round(e5.ms / 60000)} min of playing, +${hold.pts} / +${e5.pts}. One every ${HOLD_EVERY_MS / 60000} min watched, kept ${HOLD_LASTS_MS / 60000} min.`)}</span></div>`;
       // 2.26.0: Pictures cards, in the same deal, with Slideshow installed
       if (slideshowApi()) h += `<div class="ld-pcard ld-pchold${io ? " ld-off" : ""}" style="--c:var(--sx-cy)"><span class="ld-pkind">${tc("坚持牌", "Hold cards")}</span><span class="ld-pico">${CARD_ICON.pics}</span>` +
         `<span class="ld-pcname">${tc("图片牌", "Pictures")}</span><span class="ld-pmeta">${io ? tc("图片对局没有牌", "No cards in a run of images")
@@ -8602,8 +8667,8 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
         `<label>${tc("起始功率", "Starts at Power")} ${sel("level", Array.from({ length: 10 }, (_, i) => [i + 1, String(i + 1)]), t.level)}</label>` +
         `<label>${tc("节奏", "Pace")} ${sel("pace", toyPaces(), t.pace)}</label>` +
         `<span class="ld-hint ld-toyst${st.ok ? "" : " ld-toyno"}">${st.ok
-          ? tc("Intiface Sync 已就绪。对局开始后，按 <b>启动玩具</b>（在顶栏或对局页）。", "Intiface Sync is ready. Once the run begins, press <b>Start the toy</b> (in the bar or on the run page).")
-          : tc(`Intiface Sync 现在无法驱动玩具：${escapeHtml(st.why)}。对局仍可开始；玩具只能从「启动玩具」启动，且只有 Goon 模式运行达到观看时间的 ${Math.round(TOY_SHARE * 100)}% 时热度才计入。`, `Intiface Sync can't drive the toy now: ${escapeHtml(st.why)}. The run can still start; the toy starts only from Start the toy, and the heat counts only if Goon mode runs for ${Math.round(TOY_SHARE * 100)}% of your watched time.`)}</span></div>`;
+          ? tc("Funscript Toolkit 已就绪。开局后按 <b>启动玩具</b>（在顶栏或对局页）。", "Funscript Toolkit is ready. Once the run begins, press <b>Start the toy</b> (in the bar or on the run page).")
+          : tc(`Funscript Toolkit 现在无法驱动玩具：${escapeHtml(st.why)}。对局仍可开始；玩具只会从「启动玩具」启动，且只有 Goon 模式运行了 ${Math.round(TOY_SHARE * 100)}% 的观看时长，热度才计入。`, `Funscript Toolkit can't drive the toy now: ${escapeHtml(st.why)}. The run can still start; the toy starts only from Start the toy, and the heat counts only if Goon mode runs for ${Math.round(TOY_SHARE * 100)}% of your watched time.`)}</span></div>`;
     };
 
     // 2.17: the steps' badges: the step being set (the last one clicked or
@@ -8663,7 +8728,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       $("conds").innerHTML = conditions().filter((c) => !c.noHeat && condApplies(c, S.goal) && (!c.with || S.conds[c.with])).map((c) => {
         // 2.22: Blind Journey only with Toy in charge on, and an Intiface Sync that can
         const na = c.needs === "goon" && (!goonApi() || (c.k === "blindj" && !blindApi()));
-        const needText = tc(c.k === "blindj" ? "需要 Intiface Sync 1.67 或更高版本" : "需要 Intiface Sync 1.49 或更高版本", c.k === "blindj" ? BLIND_NEEDS : TOY_NEEDS);
+        const needText = tc(c.k === "blindj" ? "需要 Funscript Toolkit 1.67 或更高版本" : "需要 Funscript Toolkit 1.49 或更高版本", c.k === "blindj" ? BLIND_NEEDS : TOY_NEEDS);
         const r = na ? 0 : S.conds[c.k] || 0;
         return `<div class="ld-cond${r ? " ld-on" : ""}${na ? " ld-condna" : ""}" data-cond="${c.k}" role="button" tabindex="0" aria-label="${tc(`${escapeHtml(c.name)}${r ? `：${escapeHtml(c.ranks[r - 1])}` : ""}，点一下升一档`, `${escapeHtml(c.name)}${r ? `: ${escapeHtml(c.ranks[r - 1])}` : ""}, raise a rank`)}"${na ? ` aria-disabled="true" title="${needText}"` : ""}>` +
           `<span class="ld-condico">${COND_ICON[c.k]}</span>` +
@@ -8759,8 +8824,8 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
         const r = S.conds[c.k] || 0;
         const next = pip ? (+pip.dataset.pip === r ? r - 1 : +pip.dataset.pip) : (r + 1) % (c.ranks.length + 1);
         // 2.12: Toy in charge needs Intiface Sync 1.49 (one left on in a preset can still be turned off)
-        if (c.needs === "goon" && !goonApi() && next > 0) { err(tc("玩具主导需要 Intiface Sync 1.49 或更高版本，且已安装并开启。", `Toy in charge ${TOY_NEEDS} or later, installed and on.`)); return; }
-        if (c.k === "blindj" && !blindApi() && next > 0) { err(tc("盲抽旅程需要 Intiface Sync 1.67 或更高版本。", `Blind Journey ${BLIND_NEEDS} or later.`)); return; }
+        if (c.needs === "goon" && !goonApi() && next > 0) { err(tc("玩具主导需要 Funscript Toolkit 1.49 或更高版本，且已安装并开启。", `Toy in charge ${TOY_NEEDS} or later, installed and on.`)); return; }
+        if (c.k === "blindj" && !blindApi() && next > 0) { err(tc("盲抽旅程需要 Funscript Toolkit 1.67 或更高版本。", `Blind Journey ${BLIND_NEEDS} or later.`)); return; }
         S.conds = { ...S.conds, [c.k]: next };
         if (!next) { delete S.conds[c.k]; for (const d of conditions()) if (d.with === c.k) delete S.conds[d.k]; }
         // 2.26.0: "An O adds 10 min" and Harsh slips: turning one on turns the other off
@@ -9498,7 +9563,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
           `<span>${tc(`${escapeHtml(toyJourneyName(n.journey))} · ${n.length} 分钟 · 起始功率 ${n.level} · ${escapeHtml(pace)}${t.blind ? " · 盲抽" : ""}`, `${escapeHtml(toyJourneyName(n.journey))} · ${n.length} min · from Power ${n.level} · ${escapeHtml(pace)}${t.blind ? " · blind" : ""}`)}</span></div>` +
         `<p data-a="toyline"></p><p class="ld-toynums" data-a="toynums"></p>` +
         (live ? "" : `<div class="ld-toyact"><button class="ld-start ld-toygo" data-a="toygo">${COND_ICON.toy} ${tc("启动玩具", "Start the toy")}</button>` +
-          (av.ok ? "" : `<span class="ld-hint ld-toyno">${escapeHtml(av.missing ? tc("玩具主导需要 Intiface Sync 1.49。", `Toy in charge ${TOY_NEEDS}.`) : tc(`Intiface Sync 现在无法驱动玩具：${av.why}。`, `Intiface Sync can't drive the toy now: ${av.why}.`))}</span>`) + `</div>`) +
+          (av.ok ? "" : `<span class="ld-hint ld-toyno">${escapeHtml(av.missing ? tc(`玩具主导${TOY_NEEDS}。`, `Toy in charge ${TOY_NEEDS}.`) : tc(`Funscript Toolkit 现在无法驱动玩具：${av.why}。`, `Funscript Toolkit can't drive the toy now: ${av.why}.`))}</span>`) + `</div>`) +
         `</div>`;
       el.querySelector('[data-a="toygo"]')?.addEventListener("click", startToyClick);
     }
@@ -9797,7 +9862,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
         <div><span>${tc(`跳过 ${entry.skipsUsed} × −5${entry.skipsUsed * 5 > -sc.skips ? "（最多扣一半）" : ""}`, `Skips ${entry.skipsUsed} × −5${entry.skipsUsed * 5 > -sc.skips ? " (capped at half)" : ""}`)}</span><b class="ld-coral">${sc.skips}</b></div>
         ${g === "edge" ? `<div><span>${tc(`失误 ${entry.slips || 0} × −100`, `Slips ${entry.slips || 0} × −100`)}</span><b class="ld-coral">${sc.slips}</b></div>` : ""}
         ${sc.pics ? `<div><span>${tc(`图片 ${sc.pics}`, `Pictures ${sc.pics}`)}</span><b class="ld-blue">+${sc.pics}</b></div>` : ""}
-        ${sc.holds ? `<div><span>${tc(`坚持 ${sc.holds / HOLD_KINDS.eyes.pts} × +${HOLD_KINDS.eyes.pts}`, `Holds ${sc.holds / HOLD_KINDS.eyes.pts} × +${HOLD_KINDS.eyes.pts}`)}</span><b class="ld-blue">+${sc.holds}</b></div>` : ""}
+        ${sc.holds ? `<div><span>${tc("坚持 · 盯着画面", "Holds · Eyes on screen")}</span><b class="ld-blue">+${sc.holds}</b></div>` : ""}
         ${sc.tagm ? `<div><span>${tc(`标签牌标记 ${sc.tagm / TAG_MATCH_PTS} × +${TAG_MATCH_PTS}`, `Tag card markers ${sc.tagm / TAG_MATCH_PTS} × +${TAG_MATCH_PTS}`)}</span><b class="ld-blue">+${sc.tagm}</b></div>` : ""}
         ${entry.stays ? `<div><span>${tc(`停留牌 ${escapeHtml(staysText(entry.stays))}`, `Stay cards ${escapeHtml(staysText(entry.stays))}`)}</span><b class="${sc.stays < 0 ? "ld-coral" : "ld-blue"}">${sc.stays < 0 ? "−" + -sc.stays : "+" + sc.stays}</b></div>` : ""}
         ${sc.picc ? `<div><span>${tc(`保留的图片牌 ${(entry.picCards && entry.picCards.kept) || 1}`, `Pictures cards kept ${(entry.picCards && entry.picCards.kept) || 1}`)}</span><b class="ld-blue">+${sc.picc}</b></div>` : ""}
@@ -10067,7 +10132,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       `<span class="ld-links">` +
         (plain.length ? `<span class="ld-blinks">${plain.map(linkHtml).join("")}</span>` : "") +
         (pics ? `<button data-a="pics" class="ld-pics" title="${tc("把这局的图片按幻灯片播放", "Play the pictures of this run as a slideshow")}" aria-label="${tc("播放图片", "Play pictures")}">${PICS_ICON}<span>${tc("图片", "Pictures")}</span></button>` : "") +
-        (toyBtn ? `<button data-a="toy" class="ld-toybtn" title="${tc("玩具主导：让 Intiface Sync 的 Goon 模式驱动进度", "Toy in charge: let Intiface Sync's Goon mode drive the build-up")}">${COND_ICON.toy}<span>${tc("启动玩具", "Start the toy")}</span></button>` : "") +
+        (toyBtn ? `<button data-a="toy" class="ld-toybtn" title="${tc("玩具主导：让 Funscript Toolkit 的 Goon 模式驱动进度", "Toy in charge: let Funscript Toolkit's Goon mode drive the build-up")}">${COND_ICON.toy}<span>${tc("启动玩具", "Start the toy")}</span></button>` : "") +
         (todoBtn ? `<button data-a="todo" class="ld-todobtn" title="Todo" aria-label="Todo">${TODO_ICON}<span>Todo</span></button>` : "") +
         (gear ? linkHtml(gear) : "") +
         `<button data-a="menu" class="ld-menubtn" title="${tc(`更多：${escapeHtml(links.map((l) => l.label).join(", "))}`, `More: ${escapeHtml(links.map((l) => l.label).join(", "))}`)}" aria-label="${tc("更多", "More")}" aria-haspopup="true" aria-expanded="false">${MORE_ICON}</button>` +
@@ -10131,24 +10196,29 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   let lockDone = null;                 // 2.27.0: { at }: the lock-in just broken, shown a little while
   // 2.27.0: the Lock in in the hand: held (a card to play: it asks who), on
   // (who, the time on them, the points so far), or broken (a little while)
+  // 2.27.4 (user): while locked in the others' scenes are closed, so ending
+  // it is a deliberate button; the first press asks, a second within 4 s ends it
+  let lockEndArmed = 0;
+  const lockEndBtn = () => `<button type="button" class="ld-link ld-lockend" data-lockend="1">${Date.now() - lockEndArmed < 4000 ? tc("确定结束？再按一次", "End it? Press again") : tc("结束锁定牌", "End lock-in")}</button>`;
   function lockRow(hand, page) {
     const k = hand && hand.lk, L = lock;
     if (!k) return "";
     const c = "--c:var(--sx-pu)";
     if (k.st === "held") return page
-      ? `<button class="ld-pcard" data-lockin="1" title="${tc("选他们中的一位：从此只发他的场景", "Pick one of them: only their scenes are dealt from now on")}" style="${c}"><span class="ld-pkind">${tc("锁定牌", "Lock in card")}</span>` +
-        `<span class="ld-pico">${CARD_ICON.lockin}</span><span class="ld-pcname">${tc("锁定", "Lock in")}</span><span class="ld-pmeta">${tc(`选你更倚重的那一位：从此只发他的场景。在他身上每分钟 +${LOCKIN_PER_MIN}，留到结束再加 +${LOCKIN_KEEP}。打开别人的场景会破掉它，已得的分不扣。`, `Pick the one you lean on: only their scenes are dealt. +${LOCKIN_PER_MIN} a minute on them, +${LOCKIN_KEEP} if you keep it to the end. Another performer's scene breaks it, nothing lost.`)}</span>` +
+      ? `<button class="ld-pcard" data-lockin="1" title="${tc("选他们中的一位：从此只发他的场景，直到你结束锁定牌", "Pick one of them: only their scenes from now on, until you end it")}" style="${c}"><span class="ld-pkind">${tc("锁定牌", "Lock in card")}</span>` +
+        `<span class="ld-pico">${CARD_ICON.lockin}</span><span class="ld-pcname">${tc("锁定", "Lock in")}</span><span class="ld-pmeta">${tc(`选你更倚重的那一位：从此只发他的场景。在他身上每分钟 +${LOCKIN_PER_MIN}，留到结束再加 +${LOCKIN_KEEP}。结束前其他人的场景会被关闭；结束锁定牌不会扣掉已得的分。`, `Pick the one you lean on: only their scenes are dealt. +${LOCKIN_PER_MIN} a minute on them, +${LOCKIN_KEEP} if you keep it to the end. The others' scenes are closed until you end it; ending it loses nothing earned.`)}</span>` +
         `<span class="ld-pfoot"><span>${tc("每局一次", "once a run")}</span><span class="ld-play">${tc("选择", "Choose")}</span></span></button>`
-      : `<button class="ld-crow" data-lockin="1" title="${tc("选他们中的一位：从此只发他的场景", "Pick one of them: only their scenes are dealt from now on")}" style="${c}"><span class="ld-cico">${CARD_ICON.lockin}</span>` +
+      : `<button class="ld-crow" data-lockin="1" title="${tc("选他们中的一位：从此只发他的场景，直到你结束锁定牌", "Pick one of them: only their scenes from now on, until you end it")}" style="${c}"><span class="ld-cico">${CARD_ICON.lockin}</span>` +
         `<span class="ld-ctxt"><b>${tc("锁定", "Lock in")}</b><small>${tc(`选他们中的一位 · 在他身上每分钟 +${LOCKIN_PER_MIN}，留到结束 +${LOCKIN_KEEP}`, `pick one of them · +${LOCKIN_PER_MIN}/min on them, +${LOCKIN_KEEP} kept`)}</small></span><span class="ld-go">${tc("选择", "Choose")}</span></button>`;
     const ms = L ? lockInMs(L) : 0, pts = lockInPts(ms, false);
     const p = ((L && duoOf(L)) || []).find((m) => String(m.id) === String(k.id)) || { name: k.name };
     if (k.st === "on") return page
       ? `<div class="ld-pcard ld-plive ld-plock" style="${c}"><span class="ld-pkind">${tc("已锁定", "Locked in")}</span>${pfHtml(null, p.name, p.image_path || "", "s", "performer")}` +
         `<span class="ld-pcname">${escapeHtml(k.name || "?")}</span><span class="ld-pmeta">${tc(`在他身上 ${escapeHtml(fmtMinutes(Math.round(ms / 60000)))} · 目前 +${pts}`, `${escapeHtml(fmtMinutes(Math.round(ms / 60000)))} on them · +${pts} so far`)}` +
-        `${ms >= LOCKIN_KEEP_MIN_MS ? tc(` · 留到结束 +${LOCKIN_KEEP}`, ` · +${LOCKIN_KEEP} if kept`) : tc(` · 保持 ${LOCKIN_KEEP_MIN_MS / 60000} 分钟后 +${LOCKIN_KEEP}`, ` · +${LOCKIN_KEEP} kept after ${LOCKIN_KEEP_MIN_MS / 60000} min`)}</span></div>`
+        `${ms >= LOCKIN_KEEP_MIN_MS ? tc(` · 留到结束 +${LOCKIN_KEEP}`, ` · +${LOCKIN_KEEP} if kept`) : tc(` · 保持 ${LOCKIN_KEEP_MIN_MS / 60000} 分钟后 +${LOCKIN_KEEP}`, ` · +${LOCKIN_KEEP} kept after ${LOCKIN_KEEP_MIN_MS / 60000} min`)}</span>` +
+        `<span class="ld-pfoot"><span>${tc("只发他的场景", "only their scenes")}</span>${lockEndBtn()}</span></div>`
       : `<div class="ld-crow ld-con" style="${c}"><span class="ld-cico">${CARD_ICON.lockin}</span><span class="ld-ctxt"><b>${tc(`已锁定：${escapeHtml(k.name || "?")}`, `Locked in: ${escapeHtml(k.name || "?")}`)}</b>` +
-        `<small>${tc(`在他身上 ${escapeHtml(fmtMinutes(Math.round(ms / 60000)))} · 目前 +${pts}，留到结束 +${LOCKIN_KEEP}`, `${escapeHtml(fmtMinutes(Math.round(ms / 60000)))} on them · +${pts} so far, +${LOCKIN_KEEP} kept`)}</small></span></div>`;
+        `<small>${tc(`在他身上 ${escapeHtml(fmtMinutes(Math.round(ms / 60000)))} · 目前 +${pts}，留到结束 +${LOCKIN_KEEP}`, `${escapeHtml(fmtMinutes(Math.round(ms / 60000)))} on them · +${pts} so far, +${LOCKIN_KEEP} kept`)}</small></span>${lockEndBtn()}</div>`;
     if (!(lockDone && Date.now() - lockDone.at < HOLD_SHOW_MS)) return "";
     return page
       ? `<div class="ld-pcard ld-plost" style="--c:var(--sx-re)"><span class="ld-pbig">${X_SVG}</span><span class="ld-pcname">${tc("锁定牌被破", "Lock-in broken")}</span>` +
@@ -10162,7 +10232,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     const L = lock, duo = L && duoOf(L);
     if (!duo || !L.hand || !L.hand.lk || L.hand.lk.st !== "held") return;
     showHand(false);
-    const box = modal(`<h3>${tc("锁定", "Lock in")}</h3><div class="ld-sub">${tc(`你更倚重谁？从此只发他的场景。他的场景每分钟 +${LOCKIN_PER_MIN}（最多 ${LOCKIN_CAP_MS / 60000} 分钟），留到结束再加 +${LOCKIN_KEEP}。打开没有他的场景会破掉它：已得的分保留，不会扣。`, `Who do you lean on? From now on only their scenes are dealt. +${LOCKIN_PER_MIN} a minute on their scenes (up to ${LOCKIN_CAP_MS / 60000} min), +${LOCKIN_KEEP} if the run ends with it kept. Opening a scene without them breaks it: what it earned stays, nothing is taken off.`)}</div>` +
+    const box = modal(`<h3>${tc("锁定", "Lock in")}</h3><div class="ld-sub">${tc(`你更倚重谁？从此只发他的场景。他的场景每分钟 +${LOCKIN_PER_MIN}（最多 ${LOCKIN_CAP_MS / 60000} 分钟），留到结束再加 +${LOCKIN_KEEP}。结束前其他人的场景会被关闭；用「结束锁定牌」结束：已得的分保留，不会扣。`, `Who do you lean on? From now on only their scenes are dealt. +${LOCKIN_PER_MIN} a minute on their scenes (up to ${LOCKIN_CAP_MS / 60000} min), +${LOCKIN_KEEP} if the run ends with it kept. The others' scenes are closed until you end it with End lock-in: what it earned stays, nothing is taken off.`)}</div>` +
       `<div class="ld-lkgrid" role="group" aria-label="${tc("演员", "Performers")}">${duo.map((p) => `<button type="button" class="ld-lkopt" data-lkpick="${escapeHtml(p.id)}">` +
         `${pfHtml(null, p.name, p.image_path || "", "m", "performer")}<b>${escapeHtml(p.name || "?")}</b></button>`).join("")}</div>` +
       `<button class="ld-close" data-a="lkno">${tc("暂不", "Not now")}</button>`);
@@ -10430,6 +10500,18 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   }
   function handClick(ev) {
     // 2.27.0: the Lock in card asks who
+    // 2.27.4: End lock-in, pressed twice
+    const le = ev.target.closest && ev.target.closest("[data-lockend]");
+    if (le && lock && lock.hand && lock.hand.lk && lock.hand.lk.st === "on") {
+      ev.stopPropagation();
+      if (Date.now() - lockEndArmed >= 4000) { lockEndArmed = Date.now(); drawHand(); if (pageEl) updateLive(); setTimeout(() => { drawHand(); if (pageEl) updateLive(); }, 4100); return; }
+      lockEndArmed = 0;
+      const name = lock.hand.lk.name || tc("他们", "them");
+      handSet(handBreakLock(lock.hand, lockInMs(lock), Date.now(), ""), true);
+      lockDone = { at: Date.now() };
+      flash(tc(`锁定牌已结束：这局的所有演员又都能发了 · 在他（${name}）身上得的分数保留`, `Lock-in ended: every performer of the run again · what it earned on ${name} stays`));
+      return;
+    }
     const lb = ev.target.closest && ev.target.closest("[data-lockin]");
     if (lb && !lb.disabled && lock && lock.hand) { ev.stopPropagation(); chooseLockIn(); return; }
     const b = ev.target.closest && ev.target.closest("[data-hold], [data-ctag], [data-race], [data-skipcard]");
@@ -10947,6 +11029,25 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       later(() => { lastPath = null; navigate(`/scenes/${lock.current.id}`, true); });
       return;
     }
+    // 2.27.4 (user: "lock in didn't work, it still shows all other
+    // performers' videos"): locked in, a scene without them is closed like
+    // one outside the run (it used to open and quietly break the card); the
+    // scene open when it was played (`free`) stays open. Performers that
+    // can't be read let it through: the break in handStep still applies.
+    if (r.check === "scene" && lockedIn(lock) && String(r.id) !== String(lock.hand.lk.free || "")) {
+      document.body.classList.add("ld-checking");
+      const lseq = ++checkSeq, L0 = lock;
+      let who = null;
+      try { who = await perfsNow("scene", r.id); } catch (e) { log(`Performers of scene ${r.id} not read: ${e.message}`); }
+      if (lseq !== checkSeq || location.pathname + location.search !== here) return;
+      if (!lock || lock.id !== L0.id) { lastPath = null; return; }
+      if (lockBreaks(lock.hand && lock.hand.lk, r.id, who)) {
+        const k = lock.hand.lk;
+        ldToast(tc(`已锁定 ${k.name || "他"}：在你结束锁定牌之前，只发他的场景（在「你的手牌」里结束）`, `Locked in on ${k.name || "them"}: only their scenes until you end the lock-in (Your cards)`));
+        later(() => { lastPath = null; navigate(k.free ? `/scenes/${k.free}` : `/performers/${k.id}/scenes`, true); });
+        return;
+      }
+    }
     const key = `${lock.id}:${r.check}:${r.id}`;
     if (allowedCache.has(key)) {
       if (allowedCache.get(key)) { document.body.classList.remove("ld-checking"); if (r.check === "scene") sceneShown(r.id); }
@@ -11043,9 +11144,20 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   // 2.11 (review L2): after a failed batch the next try waits (250 ms,
   // doubling, at most 10 s) instead of going out again every tick and DOM change
   let cardFails = 0, cardWait = 0;
+  let cardsLk = "";                  // 2.27.4: the run and lock-in the marks were made under
   async function scanCards() {
     if (!lock || cardBusy || Date.now() < cardWait) return;
     const pending = [];
+    // 2.27.4: locked in, scene cards are checked against them alone (the
+    // scene it was played on excepted), under keys of their own, so ending
+    // the lock-in shows the others again
+    const lk = lockedIn(lock), lkFree = lk ? String(lock.hand.lk.free || "") : "";
+    const narrow = (it) => !!lk && it.kind === "scene" && String(it.id) !== lkFree;
+    // played or ended (here or on another device): the scene cards are checked again
+    if (`${lock.id}~${lk || ""}` !== cardsLk) {
+      if (cardsLk && cardsLk.split("~")[0] === lock.id) for (const el of document.querySelectorAll(".ld-ok, .ld-no")) el.classList.remove("ld-ok", "ld-no");
+      cardsLk = `${lock.id}~${lk || ""}`;
+    }
     for (const el of document.querySelectorAll(CARD_SEL)) {
       const card = cardOf(el);
       if (card.classList.contains("ld-ok") || card.classList.contains("ld-no")) continue;
@@ -11053,7 +11165,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       if (card.tagName === "A") hrefs.unshift(card.getAttribute("href"));
       const it = cardItem(el.className, hrefs);
       if (!it) { card.classList.add("ld-no"); continue; }
-      const key = `${lock.id}:${it.kind}:${it.id}`;
+      const key = `${lock.id}${narrow(it) ? `~${lk}` : ""}:${it.kind}:${it.id}`;
       if (itemCache.has(key)) { card.classList.add(itemCache.get(key) ? "ld-ok" : "ld-no"); continue; }
       pending.push({ card, it, key });
     }
@@ -11062,8 +11174,10 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     const L = lock;
     try {
       const unique = [...new Map(pending.map((p) => [p.key, p.it])).entries()].slice(0, 120);
-      const res = await itemsMatch(unique.map(([, it]) => it), L);
-      if (lock && lock.id === L.id) unique.forEach(([key], i) => itemCache.set(key, !!res[i]));
+      const wide = unique.filter(([, it]) => !narrow(it)), slim = unique.filter(([, it]) => narrow(it));
+      const res = await itemsMatch(wide.map(([, it]) => it), L);
+      const res2 = slim.length ? await itemsMatch(slim.map(([, it]) => it), { ...L, ids: [lk] }) : [];
+      if (lock && lock.id === L.id) { wide.forEach(([key], i) => itemCache.set(key, !!res[i])); slim.forEach(([key], i) => itemCache.set(key, !!res2[i])); }
       cardFails = 0; cardWait = 0;
     } catch (e) {
       cardFails++;
@@ -11367,6 +11481,14 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       }, (e) => { itemPerfAsk.delete(key); log(`Performers of ${key} not read: ${e.message}`); });
     }
     return null;
+  }
+  // 2.27.4: the same, waited for (the Lock in's gate); not cached here, so
+  // perfsOf's own read still credits the time waiting for it
+  async function perfsNow(kind, id) {
+    const known = perfsOf(kind, id);
+    if (known) return known;
+    const d = await gql(`query ($id: ID!) { findScene(id: $id) { performers { id gender } } }`, { id: String(id) });
+    return ((d && d.findScene && d.findScene.performers) || []).filter((p) => p && p.id != null).map((p) => ({ id: String(p.id), gender: p.gender || "" }));
   }
   function creditPw(kind, id, ms) {
     if (!lock || !lock.pw || !(ms > 0)) return;
