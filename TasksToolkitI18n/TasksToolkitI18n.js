@@ -30,7 +30,7 @@
   window.__TasksToolkitI18nLoaded = true;
 
   // ==================== i18n ====================
-  var PLUGIN_VERSION = '0.7.0-1';
+  var PLUGIN_VERSION = '0.7.1-1';
   var _intlLocale = '';
   var _afterLocale = [];        // locale 到达后要重绘的东西（导航入口、面板）
   function tc(zh, en) {
@@ -2113,7 +2113,36 @@
       ${body}</div>`;
     if (soft && html === lastHtml) return;
     lastHtml = html;
+    const fk = focusKey(pageEl);
     pageEl.innerHTML = html;
+    refocus(pageEl, fk);
+    showPickedTab(pageEl);
+  }
+  // Design review 2026-11-25: the page and its sheets are redrawn whole (the
+  // 3 s tick redraws when a time or a percentage changed), which dropped the
+  // keyboard focus to the page's top. The control that had it is found again
+  // by its data- attributes and focused (suite convention: focus stays on the
+  // control just used after a redraw).
+  const FOCUS_ATTRS = ["data-f", "data-a", "data-tab", "data-k", "data-id", "data-i", "data-d", "data-step", "data-due"];
+  function focusKey(root) {
+    const a = document.activeElement;
+    if (!root || !a || a === root || !root.contains(a)) return null;
+    const sel = FOCUS_ATTRS.filter((n) => a.hasAttribute(n)).map((n) => `[${n}="${String(a.getAttribute(n)).replace(/["\\]/g, "\\$&")}"]`).join("");
+    return sel ? `${a.tagName.toLowerCase()}${sel}` : null;
+  }
+  function refocus(root, sel) {
+    if (!sel) return null;
+    let el = null;
+    try { el = root.querySelector(sel); } catch (_) { return null; }
+    if (el && !el.disabled) { try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); } }
+    return el;
+  }
+  // phones: the tab row scrolls sideways (one row); a redraw put it back to
+  // its start, so the picked tab is scrolled into view
+  function showPickedTab(root) {
+    const bar = root.querySelector(".tt-tabs"), on = bar && bar.querySelector(".tt-tab.on");
+    if (!on || bar.scrollWidth <= bar.clientWidth + 1) return;
+    bar.scrollLeft = Math.max(0, on.offsetLeft - bar.offsetLeft - (bar.clientWidth - on.offsetWidth) / 2);
   }
   function readLine(now) {
     const R = S.data && S.data.runner, q = live(S.queue);
@@ -2449,7 +2478,11 @@
 
   // ═══ Sheets: the routine editor and the server script ══════════════════════
 
+  // design review 2026-11-25: the control that opened a sheet gets the focus
+  // back when it closes (found again by its data- attributes after a redraw)
+  let sheetFrom = null;
   function openSheet(sh) {
+    if (!S.sheet) sheetFrom = focusKey(pageEl);
     S.sheet = sh;
     if (!sheetEl) { sheetEl = document.createElement("div"); sheetEl.className = "tt tt-veil"; sheetEl.addEventListener("click", onSheetClick); sheetEl.addEventListener("input", onSheetInput); }
     if (!sheetEl.isConnected) document.body.appendChild(sheetEl);
@@ -2471,12 +2504,17 @@
     S.sheet = null;
     if (sheetEl) sheetEl.remove();
     RT.releaseKeys();
+    const from = sheetFrom;
+    sheetFrom = null;
+    if (from && pageEl && pageEl.isConnected) refocus(pageEl, from);
   }
   function renderSheet() {
     if (!sheetEl || !S.sheet) return;
     const keep = document.activeElement && sheetEl.contains(document.activeElement) ? document.activeElement.getAttribute("data-f") : null;
+    const fk = keep ? null : focusKey(sheetEl);   // design review 2026-11-25: a button keeps the focus too
     sheetEl.innerHTML = S.sheet.kind === "script" ? scriptSheet() : S.sheet.kind === "keep" ? keepSheet() : editSheet();
     if (keep) { const el = sheetEl.querySelector(`[data-f="${keep}"]`); if (el) { el.focus(); if (el.setSelectionRange && el.value) try { el.setSelectionRange(el.value.length, el.value.length); } catch (_) {} } }
+    else refocus(sheetEl, fk);
   }
   function editSheet() {
     const r = S.sheet.r, kits = (S.lib && S.lib.kits) || [];
@@ -2490,7 +2528,7 @@
       return `<button class="tt-mi" role="menuitem" style="--c:${tok(c.c)}" data-a="addstep" data-k="${esc(k)}">${ic(c.icon)}${esc(c.name)}<span>${esc(c.browser ? fmtEst(estimate(k, S.lib, S.data.history)) : note)}</span></button>`; };
     const armDel = S.armed === "delr";
     const s = r.sched;
-    return `<div class="tt-sheet" role="dialog" aria-label="${tc(`编辑例程 ${esc(r.name)}`, `Edit routine ${esc(r.name)}`)}">
+    return `<div class="tt-sheet" role="dialog" aria-modal="true" aria-label="${tc(`编辑例程 ${esc(r.name)}`, `Edit routine ${esc(r.name)}`)}">
       <div class="tt-ch">${ic("routine", "color:var(--sx-bl);width:18px;height:18px")}<b>${S.sheet.isNew ? tc("新建例程", "New routine") : tc("编辑例程", "Edit routine")}</b><div class="tt-grow"></div>
         <button class="tt-x" data-a="close" aria-label="${tc("关闭", "Close")}">${ic("x")}</button><kbd>Esc</kbd></div>
       <div class="tt-field"><label for="tt-rname">${tc("名称", "Name")}</label><input id="tt-rname" class="tt-input" data-f="name" data-focus value="${esc(r.name)}" maxlength="40"></div>
@@ -2543,7 +2581,7 @@
       tc("把 API key 填在 <code>STASH_API_KEY=\"\"</code> 的引号之间，并确认 <code>STASH</code> 是服务器上访问 Stash 的地址。它需要 <code>curl</code>。", "Put your API key between the quotes of <code>STASH_API_KEY=\"\"</code>, and check <code>STASH</code> is Stash's address from the server. It needs <code>curl</code>."),
       sc.cron ? tc(`运行 <code>crontab -e</code> 并添加：<code>${esc(`${sc.cron} /path/to/${sc.file} >> /tmp/stash-tasks-${sc.slug}.log 2>&1`)}</code>`, `Run <code>crontab -e</code> and add: <code>${esc(`${sc.cron} /path/to/${sc.file} >> /tmp/stash-tasks-${sc.slug}.log 2>&1`)}</code>`) : tc("需要时手动运行。", "Run it by hand when you want it."),
     ];
-    return `<div class="tt-sheet tt-wide" role="dialog" aria-label="${tc(`在服务器上运行 ${esc(r.name)}`, `Run ${esc(r.name)} on your server`)}">
+    return `<div class="tt-sheet tt-wide" role="dialog" aria-modal="true" aria-label="${tc(`在服务器上运行 ${esc(r.name)}`, `Run ${esc(r.name)} on your server`)}">
       <div class="tt-ch">${ic("server", "color:var(--sx-gr);width:18px;height:18px")}<b>${tc(`在服务器上运行 ${esc(r.name)}`, `Run ${esc(r.name)} on your server`)}</b><div class="tt-grow"></div><button class="tt-x" data-a="close" aria-label="${tc("关闭", "Close")}">${ic("x")}</button><kbd>Esc</kbd></div>
       <p class="tt-intro">${tc(`只有当你更希望由服务器而不是 Stash 的调度器来启动这个例程时才用：先在 Tasks 里把例程设为 <b>关闭</b>，否则它会跑两次。把这个脚本复制到服务器上一次；改了例程后要再复制一次。`, `Only if you would rather your server start this routine than Stash's scheduler: turn the routine <b>Off</b> in Tasks first, or it runs twice. Copy this script to the server once; copy it again after you change the routine.`)}</p>
       ${heard}
@@ -2576,7 +2614,7 @@
       tc(`运行 <code>crontab -e</code> 并添加：<code>${esc(`${sc.cron} /path/to/${sc.file} >/dev/null 2>&1`)}</code>`, `Run <code>crontab -e</code> and add: <code>${esc(`${sc.cron} /path/to/${sc.file} >/dev/null 2>&1`)}</code>`),
     ];
     const sv = S.data.routines.filter((r) => r.where === "server");
-    return `<div class="tt-sheet tt-wide" role="dialog" aria-label="${tc("让 Stash 的调度器保持运行", "Keep Stash's scheduler running")}">
+    return `<div class="tt-sheet tt-wide" role="dialog" aria-modal="true" aria-label="${tc("让 Stash 的调度器保持运行", "Keep Stash's scheduler running")}">
       <div class="tt-ch">${ic("server", "color:var(--sx-gr);width:18px;height:18px")}<b>${tc("让 Stash 的调度器保持运行（可选）", "Keep Stash's scheduler running (optional)")}</b><div class="tt-grow"></div><button class="tt-x" data-a="close" aria-label="${tc("关闭", "Close")}">${ic("x")}</button><kbd>Esc</kbd></div>
       <p class="tt-intro">${tc("在 Stash 里运行的例程无需任何设置：打开任意 Stash 页面就会启动 Tasks 的调度器，之后它会一直运行。Stash 没有插件启动钩子，所以 Stash 或其容器重启后，调度器会等第一个打开的 Stash 页面。如果 Stash 可能在你没打开页面时重启（比如夜里更新），可以让服务器每小时来敲一次门；调度器已在运行时，这一下只是询问。", "Nothing to set up for routines that run in Stash: any Stash page opened starts Tasks' scheduler, and it keeps running. Stash has no start-up hook for plugins, so after Stash or its container restarts the scheduler waits for the first Stash page. If Stash may restart when nobody opens it (an update at night), let your server knock once an hour; when the scheduler runs, the knock only asks.")}</p>
       <div class="tt-heard${L.ok ? "" : " bad"}">${ic(L.ok ? "check" : "warn")}<span class="tt-grow">${esc(L.text)}</span></div>
@@ -2781,6 +2819,9 @@
         return;
       }
       if (S.sheet.kind === "edit" && ev.key === "Enter" && !ev.repeat && !(tg && /^(BUTTON|SELECT|A)$/.test(tg.tagName || ""))) { ev.preventDefault(); ev.stopPropagation(); saveRoutine(); return; }
+      // design review 2026-11-25: Tab stays inside the open sheet (it went on
+      // to Stash's page behind the veil); the key itself is still stopped below
+      if (ev.key === "Tab" && !ev.altKey && sheetEl && sheetWrap(ev)) { ev.preventDefault(); ev.stopPropagation(); return; }
       if (typing || ev.altKey || ["Tab", "Enter", " ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"].includes(ev.key)) { ev.stopPropagation(); return; }
       ev.preventDefault(); ev.stopPropagation();
       return;
@@ -2791,6 +2832,18 @@
   }
   // 0.6.9 (audit 2026-11-10): the tab is written to the address as ?tab=
   // (other parameters kept) and remembered as before; ?tab= opens it
+  // true when Tab was moved round (from the last control to the first, from
+  // the first back to the last, or from outside the sheet into it)
+  function sheetWrap(ev) {
+    const els = Array.from(sheetEl.querySelectorAll("button, a[href], input, select, textarea, summary, [tabindex]"))
+      .filter((e) => !e.disabled && e.tabIndex >= 0 && e.getClientRects().length);
+    if (!els.length) return false;
+    const first = els[0], last = els[els.length - 1], a = document.activeElement;
+    const to = !sheetEl.contains(a) ? (ev.shiftKey ? last : first) : ev.shiftKey && a === first ? last : !ev.shiftKey && a === last ? first : null;
+    if (!to) return false;
+    to.focus();
+    return true;
+  }
   function setTab(t) {
     if (!TAB_KEYS.includes(t)) return;
     S.tab = t; setPref("tab", t);
@@ -3754,7 +3807,18 @@
   }
   // every element Tasks Toolkit draws sits under one of these: the page, its
   // sheets (mounted on body, carrying .tt), the toast and the top-bar entry
-  const THEME = suiteTheme({ id: "taskstoolkit", scope: ".tt, #sx-toasts, .tt-nav, .tt-apsw" });
+  const THEME = suiteTheme({ id: "taskstoolkit", scope: ".tt, #sx-toasts, .tt-nav, .tt-apsw", extra: (X) =>
+    // design review 2026-11-25: muted text on a raised card (the gradient's
+    // light top) read 3.8:1 at tx2; inside raised surfaces it is this one:
+    // Flexoki's grey #9F9D96, or tx2 lifted to 4.5:1 against the raise, the
+    // card and ui2 in another theme (as Performers Toolkit 0.32.2). With
+    // see-through panels on, the suite's own lifted tx2 is kept.
+    ".tt { --tt-tx2r: " + (ttGlassOn() ? "var(--sx-tx2)" : X.mode === "flexoki" ? "#9F9D96"
+      : X.fit(X.t.tx2, [X.t.raise, X.t.ui, X.t.ui2], 4.5, X.contrast(X.t.bg, "#FFFFFF") > X.contrast(X.t.bg, "#000000"))) + "; }" });
+  // see-through panels on (MAINTENANCE 4.25c); the theme writes its CSS again when that changes
+  function ttGlassOn() {
+    try { const h = document.documentElement, a = h.getAttribute("data-sx-glass"), v = a != null && a !== "" ? a : getComputedStyle(h).getPropertyValue("--sx-glass"); return parseFloat(v) > 0; } catch (_) { return false; }
+  }
 
   function injectStyles() {
     if (document.getElementById("taskstoolkit-styles")) return;
@@ -3771,7 +3835,7 @@
 .tt h1, .tt h2, .tt h3, .tt h4, .tt p { margin: 0; }
 .tt a { text-decoration: none; }
 .tt-ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-.tt kbd { font: 600 10.5px/1 ui-monospace, Consolas, monospace; color: var(--sx-tx2); background: var(--sx-bg2); border: 1px solid var(--sx-ui3); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; margin-left: 2px; box-shadow: none; }
+.tt kbd { font: 600 11.5px/1 ui-monospace, Consolas, monospace; color: var(--sx-tx2); background: var(--sx-bg2); border: 1px solid var(--sx-ui3); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; margin-left: 2px; box-shadow: none; }
 .tt-grow { flex: 1; min-width: 0; }
 .tt-sep { width: 1px; height: 20px; background: var(--sx-ui2); margin: 0 6px; }
 .tt-muted { color: var(--sx-tx2); font-size: 12px; }
@@ -3811,16 +3875,25 @@
 .tt-btn:hover { color: var(--sx-hi); border-top-color: var(--sx-tx3); }
 .tt-btn:disabled { opacity: .5; cursor: default; }
 .tt-btn:focus-visible, .tt-chip:focus-visible, .tt-tab:focus-visible, .tt-tog:focus-visible, .tt-box:focus-visible, .tt-link:focus-visible, .tt-ib:focus-visible, .tt-step:focus-visible, .tt-opt:focus-visible, .tt-fold:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 2px; }
-.tt-btn.tt-pri { background: linear-gradient(180deg, var(--acc), color-mix(in srgb, var(--acc) 75%, var(--sx-deep))); color: var(--sx-on); font-weight: 600; }
+/* design review 2026-11-25: every control of the page and its sheets has a
+   2px ring (Stash's own 0.67px one showed on the segmented buttons); icon
+   buttons, ticks and links get a 24px hit area without changing their look;
+   muted text in raised surfaces is --tt-tx2r (THEME's extra above) */
+.tt :is(button, a[href], summary, select, [tabindex]):focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 2px; }
+.tt .tt-menu .tt-mi:focus-visible { outline-offset: -2px; }
+.tt-box, .tt-ib, .tt-x, .tt-link { position: relative; }
+.tt-box::before, .tt-ib::before, .tt-x::before, .tt-link::before { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 24px); height: max(100%, 24px); transform: translate(-50%, -50%); }
+:is(.tt-card, .tt-sheet, .tt-menu) { --sx-tx2: var(--tt-tx2r); }
+.tt-btn.tt-pri { background: linear-gradient(180deg, color-mix(in srgb, var(--acc) 80%, var(--sx-paper)), var(--acc)); color: var(--sx-on); font-weight: 600; }
 .tt-btn.tt-pri kbd { color: var(--sx-on); border-color: color-mix(in srgb, var(--sx-on) 35%, transparent); background: rgba(255,255,255,.15); }
-.tt-btn.tt-go { background: linear-gradient(180deg, var(--sx-cy), var(--sx-cy-d)); color: var(--sx-on); font-weight: 600; }
-.tt-btn.tt-dangerl { color: var(--sx-re-tx); }
-.tt-btn.armed, .tt-ib.armed { background: linear-gradient(180deg, var(--sx-re), var(--sx-re-d)); color: var(--sx-on); font-weight: 600; }
+.tt-btn.tt-go { background: linear-gradient(180deg, var(--sx-cy-tx), var(--sx-cy)); color: var(--sx-on); font-weight: 600; }
+.tt-btn.tt-dangerl { color: var(--sx-re-l); }
+.tt-btn.armed, .tt-ib.armed { background: linear-gradient(180deg, var(--sx-re-tx), var(--sx-re)); color: var(--sx-on); font-weight: 600; }
 .tt-btn.tt-sm { padding: 3px 8px; font-size: 12px; }
 .tt-btn.tt-big { padding: 10px 18px; font-size: 15px; border-radius: 9px; }
 .tt-btn.tt-big .tt-ic { width: 18px; height: 18px; }
 .tt-btn small { font-weight: 400; opacity: .85; font-size: 13px; }
-.tt-link { background: none; border: 0; color: var(--sx-bl); cursor: pointer; padding: 0; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; }
+.tt-link { background: none; border: 0; color: var(--sx-bl-tx); cursor: pointer; padding: 0; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; }
 .tt-link:hover { color: var(--sx-bl-tx); text-decoration: underline; }
 .tt-x { background: none; border: 0; color: var(--sx-tx2); cursor: pointer; padding: 2px; display: inline-flex; }
 .tt-x:hover { color: var(--sx-hi); }
@@ -3829,7 +3902,7 @@
 .tt-ib:disabled { opacity: .35; cursor: default; background: none; }
 .tt-ib.re:hover { color: var(--sx-re-tx); }
 .tt-ib.on { color: var(--sx-ye-tx); }
-.tt-pill { font-size: 11px; color: var(--sx-tx1b); background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 6px; padding: 1px 6px;
+.tt-pill { font-size: 11.5px; color: var(--sx-tx1b); background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 6px; padding: 1px 6px;
   white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
 .tt-pill .tt-ic { width: 11px; height: 11px; stroke-width: 2; }
 .tt-pill.tt-ye { color: var(--sx-ye-tx); border-color: color-mix(in srgb, var(--sx-ye) 40%, var(--sx-deep)); }
@@ -3883,7 +3956,7 @@
 .tt-hero p { margin: 3px 0 0; color: var(--sx-tx2); font-size: 13px; }
 .tt-flow { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; width: 100%; padding-top: 12px; border-top: 1px solid var(--sx-ui2); font-size: 12px; color: var(--sx-tx2); }
 .tt-fs { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 3px; border-radius: 8px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); color: var(--sx-tx1b); }
-.tt-fs b { width: 18px; height: 18px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--sx-cy) 30%, var(--sx-ui2)); color: var(--sx-hi); font-size: 11px; }
+.tt-fs b { width: 18px; height: 18px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--sx-cy) 30%, var(--sx-ui2)); color: var(--sx-hi); font-size: 11.5px; }
 .tt-flow > .tt-ic { width: 12px; height: 12px; color: var(--sx-tx3); }
 
 /* sections and rows */
@@ -3953,7 +4026,7 @@
 .tt-day { position: relative; height: 18px; border-radius: 5px; background: var(--sx-bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; }
 .tt-blk { position: absolute; top: 3px; bottom: 3px; border-radius: 4px; box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
 .tt-blk.n { background: var(--sx-bl); } .tt-blk.w { background: var(--sx-gr); } .tt-blk.m { background: var(--sx-or); }
-.tt-hours { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--sx-tx2); font-variant-numeric: tabular-nums; }
+.tt-hours { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--sx-tx2); font-variant-numeric: tabular-nums; }
 .tt-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--sx-tx2); align-items: center; }
 .tt-legend i { display: inline-block; width: 12px; height: 9px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
 .tt-rgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 12px; }
@@ -3982,7 +4055,7 @@
 .tt-ch b { color: var(--sx-hi); font-size: 17px; }
 .tt-intro { color: var(--sx-tx1b); font-size: 13px; margin: 0; line-height: 1.5; }
 .tt-field { display: flex; flex-direction: column; gap: 5px; }
-.tt-field > label, .tt-lbl { font-size: 11px; color: var(--sx-tx2); letter-spacing: .02em; }
+.tt-field > label, .tt-lbl { font-size: 11.5px; color: var(--sx-tx2); letter-spacing: .02em; }
 .tt-input { background: var(--sx-bg2); color: var(--sx-hi); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 8px; padding: 6px 10px; font-size: 14px;
   box-shadow: inset 0 2px 5px rgba(0,0,0,calc(.5*var(--sx-k))); }
 .tt-input:focus { outline: 2px solid var(--sx-bl); outline-offset: 1px; }
@@ -3994,12 +4067,12 @@
 .tt-step { display: grid; grid-template-columns: 20px 18px minmax(0, 1fr) auto 64px auto; align-items: center; gap: 9px; padding: 7px 8px; border-radius: 9px; background: var(--sx-bg2); font-size: 13px; border: 1px solid transparent; }
 .tt-step > .tt-ic { color: var(--c, var(--sx-tx1b)); }
 .tt-step:focus { border-color: color-mix(in srgb, var(--sx-cy) 55%, transparent); }
-.tt-num { width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: var(--sx-ui2); color: var(--sx-tx1b); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tt-num { width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: var(--sx-ui2); color: var(--sx-tx1b); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .tt-qacts { display: flex; gap: 2px; }
 .tt-addrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tt-menu { margin-top: 6px; padding: 8px; display: flex; flex-direction: column; gap: 2px; background: linear-gradient(180deg, var(--sx-raise) 0, var(--sx-ui) 64px);
   border: 1px solid var(--sx-line); border-top-color: var(--sx-edge); border-radius: 12px; box-shadow: 0 1px 0 rgba(0,0,0,calc(.7*var(--sx-k))), 0 20px 50px -12px rgba(0,0,0,calc(.75*var(--sx-k))); }
-.tt-mh { font-size: 11px; color: var(--sx-tx2); padding: 6px 8px 2px; letter-spacing: .02em; }
+.tt-mh { font-size: 11.5px; color: var(--sx-tx2); padding: 6px 8px 2px; letter-spacing: .02em; }
 .tt-mi { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 8px; background: none; border: 0; color: var(--sx-tx); font-size: 13px; text-align: left; cursor: pointer; width: 100%; }
 .tt-mi:hover, .tt-mi:focus-visible { background: var(--sx-ui2); color: var(--sx-hi); outline: none; }
 .tt-mi .tt-ic { color: var(--c, var(--sx-tx1b)); }
@@ -4024,7 +4097,7 @@
 .tt-qrow > .tt-ic { color: var(--c, var(--sx-tx1b)); }
 .tt-tablebox { overflow-x: auto; border-radius: 10px; }
 .tt-table { width: 100%; border-collapse: separate; border-spacing: 0 3px; font-size: 13px; min-width: 720px; color: var(--sx-tx1b); }
-.tt-table th { text-align: left; font-size: 11px; font-weight: 500; color: var(--sx-tx2); padding: 2px 10px; letter-spacing: .02em; border: 0; }
+.tt-table th { text-align: left; font-size: 11.5px; font-weight: 500; color: var(--sx-tx2); padding: 2px 10px; letter-spacing: .02em; border: 0; }
 .tt-table td { background: var(--sx-bg2); padding: 7px 10px; white-space: nowrap; border: 0; vertical-align: middle; }
 .tt-table td:first-child { border-radius: 9px 0 0 9px; }
 .tt-table td:last-child { border-radius: 0 9px 9px 0; }
@@ -4048,7 +4121,7 @@
   box-shadow: inset 0 2px 5px rgba(0,0,0,calc(.5*var(--sx-k))); font: 12px/1.55 ui-monospace, Consolas, monospace; color: var(--sx-tx); white-space: pre; overflow: auto; max-height: 360px; }
 .tt-ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--sx-tx1b); }
 .tt-ol li { display: flex; gap: 10px; align-items: flex-start; line-height: 1.5; }
-.tt-ol li > b { width: 20px; height: 20px; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--sx-gr) 35%, var(--sx-ui2)); color: var(--sx-hi); font-size: 11px; margin-top: 1px; }
+.tt-ol li > b { width: 20px; height: 20px; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--sx-gr) 35%, var(--sx-ui2)); color: var(--sx-hi); font-size: 11.5px; margin-top: 1px; }
 .tt-ol code { font: 12px ui-monospace, Consolas, monospace; color: var(--sx-hi); background: var(--sx-bg2); border: 1px solid var(--sx-ui3); border-radius: 4px; padding: 0 5px; word-break: break-all; }
 .tt-heard { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; font-size: 12.5px; color: var(--sx-gr-tx);
   background: color-mix(in srgb, var(--sx-gr) 10%, var(--sx-bg2)); border: 1px solid color-mix(in srgb, var(--sx-gr) 45%, transparent); }
@@ -4066,7 +4139,7 @@
 .tt-key .tt-ic { color: var(--sx-ye); margin-top: 2px; }
 
 /* the top-bar entry: Stash's own nav button, a small badge for the job */
-.tt-nav .tt-navjob { display: inline-block; min-width: 18px; margin-left: 5px; padding: 0 5px; border-radius: 6px; font-size: 11px; font-weight: 700; line-height: 17px;
+.tt-nav .tt-navjob { display: inline-block; min-width: 18px; margin-left: 5px; padding: 0 5px; border-radius: 6px; font-size: 11.5px; font-weight: 700; line-height: 17px;
   text-align: center; vertical-align: middle; font-variant-numeric: tabular-nums; }
 .tt-nav .tt-navjob:empty { display: none; }
 .tt .tt-yourh { margin: 4px 0 0; font-size: 15px; font-weight: 600; color: var(--sx-hi); }
