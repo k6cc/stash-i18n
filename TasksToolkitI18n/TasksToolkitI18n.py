@@ -54,11 +54,25 @@ section below and MAINTENANCE §4.28 "0.4.0".
 tree ... when I toggle it off it will pause the current task"): a switch the
 page flips (`autopilot`), kept in _server/autopilot.json; while it is on the
 scheduler works through AP_TREE one step at a time; off stops what may be
-stopped and holds everything. See the "Autopilot" section below.
+stopped. 0.9.0: routines come first and run whatever the switch says;
+Autopilot fills the idle time. See the "Autopilot" section below.
+
+0.8.0, Scan the folders you choose, or only what is new (a forum user with
+14 TB: "if it could determine by itself which subfolders are newly created
+and not scan the entire path folder, it would be almost perfect"; the user:
+"is there a way to make it scan only download folder"): a routine's Scan
+step may hold `scan` {folders, newOnly}. `scan_run` starts metadataScan with
+those folders, or with what changed in them since the last such scan
+(changed_paths: one stat per folder, files read only in folders that
+changed; a file's or folder's newer of mtime and ctime, so a move or a copy
+that keeps the old time counts). The mark per scope (_server/scan.json)
+moves only when that job is confirmed to have ended well (`scan_done`, or
+the script's `note`), as Auto tag's. And a routine can run on chosen
+weekdays (sched.freq "days", sched.days).
 
 Modes (runPluginOperation args.mode): ping, notes, autotag_paths,
 scheduler_status, autopilot_status (read); note, autotag_run, autotag_done,
-scheduler, scheduler_stop, autopilot, autopilot_set (write). Standard library only, Python 3.6 or later; the
+scan_run, scan_done, scheduler, scheduler_stop, autopilot, autopilot_set (write). Standard library only, Python 3.6 or later; the
 scheduler needs a Unix Stash (fork), as in Docker.
 """
 import binascii
@@ -85,7 +99,7 @@ except ImportError:          # Windows: no scheduler there (it needs fork)
     fcntl = None
 
 PLUGIN_ID = "TasksToolkitI18n"
-PLUGIN_VERSION = "0.7.1"
+PLUGIN_VERSION = "0.9.3"
 EVENTS_MAX = 100          # the newest events kept, oldest dropped
 STEPS_MAX = 40            # steps kept per run
 RUNS_MAX = 50             # routines with a run on record
@@ -875,6 +889,217 @@ def autotag_done(root, job):
     return {"ok": ok, "at": st.get("at") or 0, "more": bool(ok and isinstance(p, dict) and p.get("rest"))}
 
 
+# ── Scan the chosen folders, or only what changed in them (0.8.0) ───────────
+SCAN_SLACK_MS = 10 * 60 * 1000    # a file written while the last scan was being planned still counts as new
+SCAN_PATHS_MAX = 300              # paths handed to one scan; more and they are grouped by folder
+SCAN_DIR_FILES = 20               # this many new files in one folder: the folder, not each file
+SCAN_DIRS_MAX = 2000000           # folders walked at most (a loop of mounts must not run for ever)
+SCAN_INPUT = {"rescan": False, "scanGenerateCovers": True, "scanGeneratePhashes": True}
+
+
+def scan_opts(r):
+    """A routine's Scan step options, checked: {folders, newOnly}; None when
+    the routine scans the whole library as before."""
+    o = (r or {}).get("scan") if isinstance(r, dict) else None
+    if not isinstance(o, dict):
+        return None
+    folders = []
+    for f in o.get("folders") if isinstance(o.get("folders"), list) else []:
+        f = str(f or "").strip()
+        if f and len(f) <= 1000 and f not in folders:
+            folders.append(f)
+    folders = folders[:20]
+    new_only = o.get("newOnly") is True
+    if not folders and not new_only:
+        return None
+    return {"folders": folders, "newOnly": new_only}
+
+
+def _norm_path(p):
+    return str(p or "").replace("\\", "/").rstrip("/") or "/"
+
+
+def inside(path, roots):
+    """The library folder `path` lies in (itself or below it), or ""."""
+    p = _norm_path(path)
+    for r in roots:
+        r2 = _norm_path(r)
+        if p == r2 or p.startswith(r2.rstrip("/") + "/"):
+            return r
+    return ""
+
+
+def scan_scope(folders):
+    return "\n".join(sorted(_norm_path(f) for f in folders)) if folders else "*"
+
+
+def _when(st):
+    return max(st.st_mtime, st.st_ctime)
+
+
+def changed_paths(roots, since_s, limit=SCAN_DIRS_MAX):
+    """Pure but for the disk: what changed under `roots` since `since_s`
+    (seconds), as paths for one scan: a folder whose files and subfolders are
+    all new (a new folder) whole; else its new files one by one, a folder
+    with SCAN_DIR_FILES or more new files whole. A library root is never
+    given whole: its new files and folders are. None when more than
+    SCAN_PATHS_MAX paths remain after grouping (the caller scans the scope
+    whole), and {"walked": n} beside them."""
+    out, walked = [], 0
+    root_set = set(_norm_path(r) for r in roots)
+    stack = [r for r in roots]
+    while stack:
+        d = stack.pop()
+        walked += 1
+        if walked > limit:
+            return None, walked
+        try:
+            here = os.stat(d)
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        files, subdirs = [], []
+        for e in entries:
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    subdirs.append(e)
+                elif e.is_file(follow_symlinks=False):
+                    files.append(e)
+            except OSError:
+                continue
+        is_root = _norm_path(d) in root_set
+        if _when(here) <= since_s:
+            # nothing was added or removed here; deeper folders may still have changed
+            stack.extend(x.path for x in subdirs)
+            continue
+        new_files, old = [], False
+        for e in files:
+            try:
+                if _when(e.stat(follow_symlinks=False)) > since_s:
+                    new_files.append(e.path)
+                else:
+                    old = True
+            except OSError:
+                continue
+        new_dirs = []
+        for x in subdirs:
+            try:
+                if _when(x.stat(follow_symlinks=False)) > since_s:
+                    new_dirs.append(x.path)
+                else:
+                    old = True
+            except OSError:
+                continue
+        if not is_root and not old and (new_files or new_dirs):
+            out.append(d)                  # a new folder: scanned whole
+            continue
+        if not is_root and len(new_files) >= SCAN_DIR_FILES:
+            out.append(d)
+            continue
+        out.extend(new_files)
+        stack.extend(x.path for x in subdirs)
+    out = _collapse(out)
+    if len(out) > SCAN_PATHS_MAX:
+        out = _collapse(sorted(set(p if os.path.isdir(p) else os.path.dirname(p) for p in out)))
+    if len(out) > SCAN_PATHS_MAX:
+        return None, walked
+    return sorted(out), walked
+
+
+def _collapse(paths):
+    """Paths with any lying inside another left out (a folder is scanned with all in it)."""
+    keep = []
+    for p in sorted(set(paths), key=lambda x: (len(_norm_path(x)), x)):
+        n = _norm_path(p)
+        if not any(n == _norm_path(k) or n.startswith(_norm_path(k).rstrip("/") + "/") for k in keep):
+            keep.append(p)
+    return keep
+
+
+def scan_state_path(root):
+    return os.path.join(root, PLUGIN_ID, "_server", "scan.json")
+
+
+def read_scan_state(path):
+    """{ marks: {scope: ms}, pending: {job, scope, at} | None }. A file that
+    does not parse is refused."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (IOError, OSError):
+        return {"v": 1, "marks": {}, "pending": None}
+    except ValueError:
+        raise RuntimeError("%s does not parse; fix or move it, nothing was changed" % os.path.basename(path))
+    if not isinstance(data, dict):
+        raise RuntimeError("%s is not Tasks Toolkit's scan mark; nothing was changed" % os.path.basename(path))
+    if not isinstance(data.get("marks"), dict):
+        data["marks"] = {}
+    data.setdefault("pending", None)
+    return data
+
+
+def _ago(ms, now):
+    h = max(0, (now - ms) // 3600000)
+    return "%d h" % h if h < 48 else "%d days" % (h // 24)
+
+
+def scan_run(q, root, now, opts, walk=None):
+    """Start the routine's Scan: the chosen folders, or what changed in them
+    (or in the whole library) since the last such scan. {job, label} or
+    {nothing, label}; RuntimeError for a folder outside the libraries."""
+    o = scan_opts({"scan": opts}) or {"folders": [], "newOnly": False}
+    libs = [str(x.get("path")) for x in ((((q(AT_ROOTS_Q) or {}).get("configuration") or {}).get("general") or {}).get("stashes") or [])
+            if isinstance(x, dict) and x.get("path")]
+    for f in o["folders"]:
+        if not inside(f, libs):
+            raise RuntimeError("Scan: %s is not inside one of Stash's library folders (Settings > Library)" % f)
+    roots = o["folders"] or libs
+    where = ", ".join(o["folders"]) if o["folders"] else "the whole library"
+    paths, label, scope = list(o["folders"]), "Scan: %s" % where, scan_scope(o["folders"])
+    if o["newOnly"]:
+        path = scan_state_path(root)
+        st = read_scan_state(path)
+        mark = int(st["marks"].get(scope) or 0)
+        if mark:
+            found, walked = (walk or changed_paths)(roots, (mark - SCAN_SLACK_MS) / 1000.0)
+            if found is not None and not found:
+                return {"nothing": True, "label": "Scan: nothing new in %s since the last scan %s ago (%s looked through)" % (where, _ago(mark, now), _n(walked, "folder"))}
+            if found is None:
+                label = "Scan: too much new in %s to list; %s scanned whole" % (where, "they are" if o["folders"] else "the library is")
+            else:
+                paths = found
+                label = "Scan: %s new in %s since %s ago" % (_n(len(found), "file or folder", "files or folders"), where, _ago(mark, now))
+        else:
+            label = "Scan: %s whole, the first time; after this only what is new" % where
+    i = dict(SCAN_INPUT, paths=paths) if paths else dict(SCAN_INPUT)
+    d = q(Q_SCAN, {"i": i}) or {}
+    job = clean(d.get("metadataScan"), 20)
+    if o["newOnly"]:
+        path = scan_state_path(root)
+        with Lock(os.path.dirname(path)):
+            st = read_scan_state(path)
+            st["pending"] = {"job": job, "scope": scope, "at": now} if job else None
+            write_atomic(path, json.dumps(st))
+    return {"job": job, "label": clean(label, TEXT_MAX), "paths": len(paths)}
+
+
+def scan_done(root, job):
+    """The pending scan (that job only) ended well: its scope's mark moves to
+    when it was planned."""
+    path = scan_state_path(root)
+    if not job or not os.path.exists(path):
+        return {"ok": False}
+    with Lock(os.path.dirname(path)):
+        st = read_scan_state(path)
+        p = st.get("pending")
+        if not isinstance(p, dict) or str(p.get("job") or "") != str(job):
+            return {"ok": False}
+        st["marks"][str(p.get("scope") or "*")] = int(p.get("at") or 0)
+        st["pending"] = None
+        write_atomic(path, json.dumps(st))
+    return {"ok": True}
+
+
 # ── Scheduler (0.4.0) ───────────────────────────────────────────────────────
 # User: the routines set to run on the server never ran at night (the User
 # Scripts entry the old way needed was never set up), "it should be
@@ -959,10 +1184,16 @@ KITS = (
 # what it finds writes, so that stays on its page).
 KIT_STEPS = (
     ("SceneToolkitUpdates", "SceneToolkit", "Scenes Toolkit: find updated scenes", "Find updated scenes", {"mode": "update"}, "0.14.0"),
+    # 0.9.2: for routines only (the 7th field): not in Autopilot's tree (as the page's KIT_STEPS)
+    ("SceneToolkitFill", "SceneToolkit", "Scenes Toolkit: plan missing performers", "Fill performers from stash-box", {"mode": "fill"}, "0.11.0", True),
+    ("SceneToolkitDisagree", "SceneToolkit", "Scenes Toolkit: find disagreements", "Find scenes that disagree with the stash-box", {"mode": "disagree"}, "0.23.0", True),
+    ("SceneToolkitLinks", "SceneToolkit", "Scenes Toolkit: plan links from another stash-box", "Plan links from another stash-box", {"mode": "link"}, "0.26.0", True),
 )
 # 0.6.0: Autopilot's own steps, as the page's AP_STEPS: [key, plugin, name,
 # task, args, the version that has it]. Not in the safe catalogue: they
-# write, so no routine and no "Do the safe ones" offers them. Archive
+# write, so "Do the safe ones" never offers them; 0.9.2: a routine may hold
+# "ap:archive" (the page's ROUTINE_AP, marked Moves files; run_routine needs
+# nothing more). Archive
 # Toolkit 0.2.3's select "auto" is its clean Ready rows with copies to
 # another mount allowed (hashed before and after, within its GB cap); the
 # run id lets the switch stop it between scenes, never mid-move.
@@ -1119,10 +1350,11 @@ def _num(v, d=0):
 def norm_routine(r):
     """The page's normRoutine, for reading (nothing here is written back)."""
     s = r.get("sched") if isinstance(r.get("sched"), dict) else {}
-    freq = s.get("freq") if s.get("freq") in ("daily", "weekly", "monthly", "hand") else "hand"
+    freq = s.get("freq") if s.get("freq") in ("daily", "weekly", "days", "monthly", "hand") else "hand"
+    dow = max(0, min(6, _num(s.get("dow"))))
     return dict(r, id=str(r.get("id") or ""), name=str(r.get("name") or "Routine"),
                 steps=[str(x) for x in r.get("steps")] if isinstance(r.get("steps"), list) else [],
-                sched=dict(s, freq=freq, time=s.get("time") if parse_hm(s.get("time")) else "02:00", dow=max(0, min(6, _num(s.get("dow"))))),
+                sched=dict(s, freq=freq, time=s.get("time") if parse_hm(s.get("time")) else "02:00", dow=dow, days=sched_days(s.get("days"), dow)),
                 where="server" if r.get("where") == "server" else "browser",
                 on=r.get("on") is not False, idle=r.get("idle") is not False, onFail="continue" if r.get("onFail") == "continue" else "stop")
 
@@ -1212,9 +1444,18 @@ def _dow(dt):
     return (dt.weekday() + 1) % 7         # Sunday 0, as the page's getDay()
 
 
+def sched_days(v, dow=0):
+    """0.8.0: the weekdays of a "days" schedule (Sunday 0), sorted; none
+    given: the one day of the old weekly field."""
+    out = sorted(set(_num(x, -1) for x in v if 0 <= _num(x, -1) <= 6)) if isinstance(v, list) else []
+    return out or [dow]
+
+
 def day_match(s, dt):
     if s["freq"] == "daily":
         return True
+    if s["freq"] == "days":
+        return _dow(dt) in sched_days(s.get("days"), _num(s.get("dow")))
     if s["freq"] == "weekly":
         return _dow(dt) == _num(s.get("dow"))
     if s["freq"] == "monthly":
@@ -1224,7 +1465,7 @@ def day_match(s, dt):
 
 def _sched_at(s, now, z, back):
     t = parse_hm(s.get("time")) if s else None
-    if not t or s.get("freq") not in ("daily", "weekly", "monthly"):
+    if not t or s.get("freq") not in ("daily", "weekly", "days", "monthly"):
         return 0
     base = local_dt(now, z).date()
     for i in range(41):
@@ -1415,9 +1656,10 @@ class Runner(object):
                 raise StopRun("Stash did not answer")
             raise
 
-    def run_step(self, k, plugins, name):
+    def run_step(self, k, plugins, name, routine=None):
         """(result, text, job). Auto tag notes each part itself (returns
-        noted=True through the text being None)."""
+        noted=True through the text being None). 0.8.0: a Scan with the
+        routine's folders or "only what is new" goes through scan_run."""
         d = step_def(k)
         if not d:
             return "skipped", "not a step Tasks knows", ""
@@ -1436,6 +1678,8 @@ class Runner(object):
         self.wait_idle(bool(d.get("heavy")))
         if d.get("special") == "autotag":
             return self.run_autotag(name)
+        if k == "scan" and scan_opts(routine):
+            return self.run_scan(scan_opts(routine))
         variables = step_vars(d)
         if d.get("special") == "identify":
             boxes = ((((self.ask(Q_BOXES) or {}).get("configuration") or {}).get("general") or {}).get("stashBoxes")) or []
@@ -1470,6 +1714,30 @@ class Runner(object):
         res, text = self.wait_job(job)
         return res, text, job
 
+    def run_scan(self, opts):
+        """0.8.0: the routine's Scan through scan_run; its mark moves when
+        the job ended well."""
+        try:
+            r = scan_run(self.q, self.root, self.now(), opts)
+        except GqlError as e:
+            return "failed", clean("Stash refused it: %s" % e, 200), ""
+        except RuntimeError as e:
+            return "failed", clean(str(e), 200), ""
+        except Exception as e:
+            if _login_refused(e):
+                raise StopRun(LOGIN_WORDS % e.code)
+            if _no_answer(e):
+                raise StopRun("Stash did not answer")
+            raise
+        if r.get("nothing") or not r.get("job"):
+            return "ok", clean(r.get("label") or "", TEXT_MAX), ""
+        job = str(r["job"])
+        self.env.get("started", lambda j, x: None)(job, {})
+        res, text = self.wait_job(job)
+        if res == "ok":
+            scan_done(self.root, job)
+        return res, text or clean(r.get("label") or "", TEXT_MAX), job
+
     def run_autotag(self, name):
         """Auto tag on what is new, in parts (autotag_run / autotag_done, the
         same calls the page and the script make), each part a step note."""
@@ -1493,6 +1761,10 @@ class Runner(object):
             if r.get("nothing") or not r.get("job"):
                 return "ok", clean(r.get("label") or "nothing added since the last Auto tag", TEXT_MAX), ""
             job = str(r["job"])
+            # 0.9.0: each part's job is reported like the other steps', so the
+            # switch going off keeps a routine's Auto tag and a routine coming
+            # due stops Autopilot's (it had no job to look at)
+            self.env.get("started", lambda j, x: None)(job, {})
             res, text = self.wait_job(job)
             if res != "ok":
                 return res, text, job
@@ -1515,7 +1787,7 @@ class Runner(object):
             for k in steps:
                 d = step_def(k)
                 self.env.get("beat", lambda s: None)(d["name"])
-                res, text, job = self.run_step(k, plugins, name)
+                res, text, job = self.run_step(k, plugins, name, r)
                 if res == "stopped":
                     # stopped by the switch going off, not by someone in Stash
                     self.check_stop()
@@ -1555,15 +1827,21 @@ class Runner(object):
 # Off: the maintenance jobs and the toolkits' read-only scans are stopped
 # (Stash cannot pause a job: the step starts again when the switch is back
 # on, and every step skips what is already done), anything that writes is
-# left to finish (Archive's own run stops between scenes), and nothing new
-# starts, routines included. Never switched (at 0): routines as before.
-# User's choices: only the switch pauses it (no scene-playing guard); off
-# and forgotten, it is back on at the first 01:00 an hour or more after it
-# went off (autoOn, a page setting); routines are turned off by the page
-# the first time it is switched on (kept, their steps are in the tree).
+# left to finish (Archive's own run stops between scenes), and no Autopilot
+# step starts. User's choices: only the switch pauses it (no scene-playing
+# guard); off and forgotten, it is back on at the first 01:00 an hour or
+# more after it went off (autoOn, a page setting).
+# 0.9.0 (user: "Autopilot is the auto version of Routines ... routines is
+# what you exactly want it to do on the schedule"; "the routines should do
+# their thing they always take priority over auto pilot. auto pilot is for
+# idle times"): routines run at their times whatever the switch says; the
+# switch going off never stops a routine's job (ap_clear_queue's keep); a
+# routine coming due while an Autopilot step runs makes the step make way
+# (ap_yield). The page no longer turns routines off when Autopilot goes on.
 
 AP_NAME = "Autopilot"
 AP_PAUSED = "paused by the Autopilot switch"
+AP_YIELD = "making way for "   # 0.9.0: a routine came due while an Autopilot step ran
 AP_H = 3600000
 AP_D = 24 * AP_H
 AP_RETRY_MS = 6 * AP_H         # a failed step is tried again after this (or its interval, if shorter)
@@ -1594,7 +1872,7 @@ AP_TREE = (
     ("autotag", AP_D, ("scan",)),
     ("identify", AP_D, ()),
 ) + tuple(("kit:" + k[0], 7 * AP_D, ()) for k in KITS if k[0] != "ArchiveToolkit" and k[0] not in KIT_SAVES) + tuple(
-    ("kit:" + x[0], 7 * AP_D, ()) for x in KIT_STEPS) + (
+    ("kit:" + x[0], 7 * AP_D, ()) for x in KIT_STEPS if len(x) < 7) + (
     ("kit:ArchiveToolkit", AP_D, ()),
     ("ap:archive", AP_D, ("kit:ArchiveToolkit",)),
     ("sdbackup", AP_D, ()),
@@ -1607,7 +1885,8 @@ Q_STOP = "mutation ($id: ID!) { stopJob(job_id: $id) }"
 Q_SD = 'mutation ($a: Map) { runPluginOperation(plugin_id: "SuiteData", args: $a) }'
 # Stash names a plugin task's job "Running plugin task: <task>"
 AP_TASK_RX = re.compile(r"plugin task", re.I)
-AP_READ_TASKS = tuple(k[2] for k in KITS if k[0] not in KIT_SAVES) + tuple(x[3] for x in KIT_STEPS)
+# 0.9.2: a routine-only step is not the switch's to stop (Fill's task saves too, with step=save)
+AP_READ_TASKS = tuple(k[2] for k in KITS if k[0] not in KIT_SAVES) + tuple(x[3] for x in KIT_STEPS if len(x) < 7)
 
 
 def ap_path(root):
@@ -1755,15 +2034,20 @@ def archive_stop(q, run):
     return bool(r.get("ok"))
 
 
-def ap_clear_queue(q, cur, put_stop):
+def ap_clear_queue(q, cur, put_stop, keep=()):
     """The switch went off: stop what may be stopped, say what is left.
-    cur: the step Autopilot is in ({k, job, run}) or None."""
+    cur: the step Autopilot is in ({k, job, run}) or None. keep: job ids of
+    routines (0.9.0: routines come first, the switch never stops them)."""
     jobs = (q(Q_QUEUE) or {}).get("jobQueue") or []
+    keep = set(str(x) for x in keep if x)
     stopped, left = [], []
     for j in jobs:
         if not j or j.get("status") not in ("READY", "RUNNING"):
             continue
         desc = clean(j.get("description") or "a job", 80)
+        if str(j.get("id")) in keep:
+            left.append({"d": desc, "why": "a routine's, so it carries on"})
+            continue
         if cur and cur.get("run") and str(cur.get("job") or "") == str(j.get("id")):
             try:
                 ok = put_stop(cur["run"])
@@ -1796,8 +2080,9 @@ def ap_status(root, busy=None):
                 pluginVersion=PLUGIN_VERSION)
 
 
-def ap_switch(root, q, on, now, by="you", put_stop=None):
-    """The page's switch: on or off; off also clears what may be cleared."""
+def ap_switch(root, q, on, now, by="you", put_stop=None, keep=()):
+    """The page's switch: on or off; off also clears what may be cleared,
+    except a routine's job (keep, and the one the scheduler runs now)."""
     def fn(a):
         if a["on"] == on and a["at"]:
             return None
@@ -1808,9 +2093,12 @@ def ap_switch(root, q, on, now, by="you", put_stop=None):
     ap_write(root, fn)
     out = {"stopped": [], "left": []}
     if not on and q is not None:
-        cur = ((read_json_file(sched_path(root, "json")).get("ap") or {}).get("cur")) or None
+        st = read_json_file(sched_path(root, "json"))
+        cur = (st.get("ap") or {}).get("cur") or None
+        run = st.get("running") if isinstance(st.get("running"), dict) else {}
+        keep = list(keep) + ([run.get("job")] if run.get("id") != "autopilot" and run.get("job") else [])
         try:
-            out["stopped"], out["left"] = ap_clear_queue(q, cur, put_stop or (lambda run: archive_stop(q, run)))
+            out["stopped"], out["left"] = ap_clear_queue(q, cur, put_stop or (lambda run: archive_stop(q, run)), keep)
         except Exception as e:
             out["error"] = clean("could not read Stash's queue: %s" % e, 200)
     return dict(ap_status(root), **out)
@@ -2026,6 +2314,37 @@ class Scheduler(object):
         Autopilot switch gone off (read from its file at every look)."""
         return self.stop_why or (AP_PAUSED if self.ap_off() else "")
 
+    def ap_yield(self, q):
+        """0.9.0: routines come first. A routine due while an Autopilot step
+        runs: the step makes way (its job stopped when it may be: a scan,
+        generate, identify, auto tag, a read-only scan; one that writes is
+        left to end, then the routine runs). The routine's name, or ""."""
+        data, z = getattr(self, "ap_data", (None, None))
+        if not data:
+            return ""
+        due = [x for x in due_routines(self.now(), data["routines"], self.state["runs"], z, self.state["firstStarted"]) if x["state"] == "due"]
+        if not due:
+            return ""
+        name = due[0]["r"].get("name") or "a routine"
+        cur = self.state["ap"].get("cur") or {}
+        job = str(cur.get("job") or "")
+        if not job:
+            return name
+        try:
+            jobs = (q(Q_QUEUE) or {}).get("jobQueue") or []
+        except Exception:
+            return ""
+        j = next((x for x in jobs if x and str(x.get("id")) == job), None)
+        if not j or j.get("status") not in ("READY", "RUNNING"):
+            return name
+        if cur.get("run") or not ap_stoppable(j.get("description")):
+            return ""
+        try:
+            q(Q_STOP, {"id": job})
+        except Exception:
+            return ""
+        return name
+
     def ap_tick(self, q, data, z, now):
         """The switch is on and no routine is due: the next step of the tree."""
         apst = self.state["ap"]
@@ -2081,16 +2400,27 @@ class Scheduler(object):
             if apst.get("cur"):
                 apst["cur"].update(job=job, run=extra.get("run", ""))
                 self.save()
-        env = {"now": self.now, "sleep": self.sleep_fn, "poll": self.poll, "stopping": self.ap_stopping, "beat": self.beat,
+        made_way = []
+
+        def stopping():
+            why = self.ap_stopping()
+            if why:
+                return why
+            n = self.ap_yield(q)
+            if n:
+                made_way[:] = [n]
+                return AP_YIELD + n
+            return ""
+        env = {"now": self.now, "sleep": self.sleep_fn, "poll": self.poll, "stopping": stopping, "beat": self.beat,
                "guards": data["guards"], "z": z, "log": self.log, "started": started}
         hold = False
         try:
             res, text, job = Runner(q, self.root, env).run_step(k, plugins, AP_NAME)
-            if res == "stopped" and self.ap_off():
+            if res == "stopped" and (self.ap_off() or made_way):
                 res = "paused"
         except StopRun as e:
             job = (apst.get("cur") or {}).get("job", "")
-            if str(e) == AP_PAUSED or self.stop_why:
+            if str(e) == AP_PAUSED or str(e).startswith(AP_YIELD) or self.stop_why:
                 # the switch went off, or the scheduler stops: due again
                 res, text = "paused", ""
             else:
@@ -2102,7 +2432,8 @@ class Scheduler(object):
         last = apst.setdefault("last", {})
         if res == "paused":
             apst["paused"] = k
-            noter.note(AP_NAME, "step", sh_safe(d["name"]), "skipped", "paused by the switch; it starts again when Autopilot is back on", job, k)
+            why = ("made way for %s; it carries on after" % sh_safe(made_way[0])) if made_way and not self.ap_off() else "paused by the switch; it starts again when Autopilot is back on"
+            noter.note(AP_NAME, "step", sh_safe(d["name"]), "skipped", why, job, k)
         else:
             if apst.get("paused") == k:
                 apst["paused"] = ""
@@ -2191,15 +2522,16 @@ class Scheduler(object):
             a = ap_norm({})
         apst = self.state["ap"]
         if ap_held(a):
-            # off: nothing new starts, routines included; their dues wait
+            # 0.9.0 (user: "the routines should do their thing they always
+            # take priority over auto pilot. auto pilot is for idle times"):
+            # off holds Autopilot only; routines still run at their times.
+            # (0.6.0 to 0.8.x held them too, so a switch left off after
+            # Autopilot had turned them off meant nothing ran at all.)
             if apst.get("open"):
                 Runner(q, self.root, {"now": self.now, "log": self.log}).note(AP_NAME, "done", text="switched off")
                 apst["open"] = ""
             apst.update(cur=None, wait="switched off")
-            self.state["next"] = next_due(now, data["routines"], z)
-            self.state["lastTick"] = now
-            self.save()
-            return ""
+        self.ap_data = (data, z)
         todo = due_routines(now, data["routines"], runs, z, self.state["firstStarted"])
         for x in todo:
             r = x["r"]
@@ -2216,11 +2548,18 @@ class Scheduler(object):
             r = x["r"]
             prev = runs.get(r["id"])
             runs[r["id"]] = {"due": x["due"], "at": now, "end": 0, "result": "running", "name": r["name"], "text": ""}
-            self.state["running"] = {"id": r["id"], "name": r["name"], "since": now, "step": ""}
+            self.state["running"] = {"id": r["id"], "name": r["name"], "since": now, "step": "", "job": ""}
             self.save()
             self.log.info("running %s (due %s)", r["name"], x["due"])
-            env = {"now": self.now, "sleep": self.sleep_fn, "poll": self.poll, "stopping": self.ap_stopping, "beat": self.beat,
-                   "guards": data["guards"], "z": z, "log": self.log}
+
+            def rstarted(job, extra):
+                # 0.9.0: the routine's job, so the Autopilot switch going off leaves it alone
+                if self.state.get("running"):
+                    self.state["running"]["job"] = str(job or "")
+                    self.save()
+            # 0.9.0: only the scheduler stopping stops a routine; the Autopilot switch does not
+            env = {"now": self.now, "sleep": self.sleep_fn, "poll": self.poll, "stopping": self.stopping, "beat": self.beat,
+                   "guards": data["guards"], "z": z, "log": self.log, "started": rstarted}
             try:
                 res = Runner(q, self.root, env).run_routine(r, plugin_list(q) or self.plugins or {})
             except Exception as e:
@@ -2436,6 +2775,7 @@ def run(args, conn, q=None):
         # tag (its job id), the mark moves
         if args.get("event") == "step" and (args.get("result") or "ok") == "ok" and args.get("job"):
             autotag_done(root, clean(args.get("job"), 20))
+            scan_done(root, clean(args.get("job"), 20))
         return {"ok": True, "version": PLUGIN_VERSION}
     if mode == "autotag_paths":
         return autotag_paths(q or stash_gql(conn), root, now_ms(), str(args.get("refresh") or "") in ("1", "true", "True"))
@@ -2443,6 +2783,17 @@ def run(args, conn, q=None):
         return autotag_run(q or stash_gql(conn), root, now_ms())
     if mode == "autotag_done":
         return autotag_done(root, clean(args.get("job"), 20))
+    # 0.8.0: a routine's Scan of chosen folders, or of what is new
+    if mode == "scan_run":
+        opts = args.get("scan")
+        if isinstance(opts, str):
+            try:
+                opts = json.loads(opts)
+            except ValueError:
+                raise ValueError("scan: not readable")
+        return scan_run(q or stash_gql(conn), root, now_ms(), opts if isinstance(opts, dict) else {})
+    if mode == "scan_done":
+        return scan_done(root, clean(args.get("job"), 20))
     # 0.4.0: Stash's scheduler
     if mode == "scheduler":
         return sched_ensure(conn, root, args)
@@ -2455,7 +2806,8 @@ def run(args, conn, q=None):
         return ap_status(root)
     if mode == "autopilot":
         on = str(args.get("on") or "") in ("1", "true", "True")
-        return ap_switch(root, q or stash_gql(conn), on, now_ms())
+        keep = [x for x in str(args.get("keep") or "").split(",") if x.strip()]
+        return ap_switch(root, q or stash_gql(conn), on, now_ms(), keep=keep)
     if mode == "autopilot_set":
         return ap_set(root, args)
     raise ValueError("unknown mode")

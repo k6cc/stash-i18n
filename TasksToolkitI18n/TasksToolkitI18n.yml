@@ -1,6 +1,6 @@
 name: Tasks Toolkit I18n
-description: "把 Stash 自己的任务（扫描、生成、识别、自动打标签、备份）与各工具包的只读扫描集中到一处：Autopilot 自动巡检按固定顺序、一次一项地跑完媒体库维护；任务目录只收安全步骤，按固定顺序安全排队；定时例程可按天、按周或按月执行；调度器守护进程让安排在 Stash 内运行的例程无需打开浏览器也能按时执行；另含任务查看与最近 200 条历史。中文/英文跟随 Stash 界面语言。"
-version: 0.7.1-1
+description: "帮你维护 Stash。例程严格按你设定的步骤、在你设定的时间运行，并且永远优先。Autopilot 填补其间的空闲时间：扫描新文件、生成封面与 phash、按指纹识别（只填空字段）、自动打标签、运行各工具包的扫描、归档与备份，一次只做一项。关闭它后，它的扫描会停下、日后再接着进行；你的例程照常运行。任务页显示正在运行的任务与媒体库所需，并带历史。任何会改动你编辑内容的操作都不会自行运行。"
+version: 0.9.3-1
 url: https://gitlab.com/allisless0/stash-plugins
 
 # The server script (written by the page, run by Unraid User Scripts or

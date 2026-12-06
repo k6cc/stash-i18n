@@ -30,7 +30,7 @@
   window.__TasksToolkitI18nLoaded = true;
 
   // ==================== i18n ====================
-  var PLUGIN_VERSION = '0.7.1-1';
+  var PLUGIN_VERSION = '0.9.3-1';
   var _intlLocale = '';
   var _afterLocale = [];        // locale 到达后要重绘的东西（导航入口、面板）
   function tc(zh, en) {
@@ -131,6 +131,8 @@
   const DAYS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
   const DAY_SHORT_ZH = ["日", "一", "二", "三", "四", "五", "六"];
   const dayName = (i) => tc(DAYS_ZH[i] || "", DAYS[i] || "");
+  // 0.8.0: chosen weekdays, Monday first as people say them (getDay's numbers)
+  const WEEK = [1, 2, 3, 4, 5, 6, 0];
   // "Today 02:00", "yesterday 02:00", "Sunday 03:00", "4 Oct 05:30"
   function fmtWhen(at, now) {
     const d = new Date(at), n = new Date(now);
@@ -191,9 +193,19 @@
   // fallback (an older toolkit leaves the step out, saying why). Scenes
   // Toolkit 0.14.0's "Find updated scenes" (a forum request) only reads:
   // applying what it finds writes, so that stays on its Update tab.
+  // 0.9.2 (user: "check if any other task from other toolkits can be added here to routines"): Scenes
+  // Toolkit's other read-only plans, for routines only (the 10th field): they read every linked scene's
+  // stash-box record, so neither Autopilot's weekly list (AP_TREE in the .py) nor the Overview takes them;
+  // Plan links asks the stash-box last chosen on its Links tab, else FansDB, which not everyone has.
   const KIT_STEPS = [
     ["SceneToolkitUpdates", "SceneToolkit", "Scenes Toolkit: find updated scenes", "film", "Find updated scenes", { mode: "update" }, "0.14.0",
       "Reads only: asks the stash-boxes which linked scenes' records changed since Stash took them; what differs waits on its Update tab", "updplan"],
+    ["SceneToolkitFill", "SceneToolkit", "Scenes Toolkit: plan missing performers", "film", "Fill performers from stash-box", { mode: "fill" }, "0.11.0",
+      "Reads only: lists the performers and studios linked scenes' stash-box records have that Stash lacks; review and save on its Fill tab", "fillplan", true],
+    ["SceneToolkitDisagree", "SceneToolkit", "Scenes Toolkit: find disagreements", "film", "Find scenes that disagree with the stash-box", { mode: "disagree" }, "0.23.0",
+      "Reads only: lists where Stash and the stash-box disagree on studio, date, title, performers or code; review on its Disagrees tab", "displan", true],
+    ["SceneToolkitLinks", "SceneToolkit", "Scenes Toolkit: plan links from another stash-box", "film", "Plan links from another stash-box", { mode: "link" }, "0.26.0",
+      "Reads only: asks the stash-box last chosen on its Links tab (else FansDB) for the linked scenes it also has; review and add on its Links tab", "linkplan", true],
   ];
   // 0.6.0: Autopilot's own steps, not in the safe catalogue: they write, so
   // no routine and no "Do the safe ones" offers them (routineSteps leaves
@@ -230,7 +242,8 @@
       const name = typeof x.name === "string" && x.name.trim() ? x.name.trim().slice(0, 60) : `${x.id}: ${x.task}`;
       const icon = typeof x.icon === "string" && /^[a-z]{1,12}$/.test(x.icon) ? x.icon : "list";
       const min = typeof x.minVersion === "string" && /^\d{1,4}(\.\d{1,6}){0,2}$/.test(x.minVersion) ? x.minVersion : "";
-      out.push({ id: x.id, task: x.task, key: extKey(x.id, x.task), name, icon, min });
+      // 0.9.2: routineOnly: offered to routines, not listed on the Overview or in the recommended routines
+      out.push({ id: x.id, task: x.task, key: extKey(x.id, x.task), name, icon, min, ...(x.routineOnly === true ? { routineOnly: true } : {}) });
     }
     return out;
   }
@@ -278,7 +291,7 @@
     op: "mutation ($a: Map) { runPluginOperation(plugin_id: \"TasksToolkitI18n\", args: $a) }",
   };
   const CAT = {
-    scan: { name: "Scan new files", sub: "New and changed files only, with covers and phashes for them", src: "Stash", heavy: true, icon: "scan", c: "bl",
+    scan: { name: "Scan new files", sub: "New and changed files, with their covers and phashes", src: "Stash", heavy: true, icon: "scan", c: "bl",
       q: Q.scan, input: () => ({ rescan: false, scanGenerateCovers: true, scanGeneratePhashes: true }) },
     genfast: { name: "Generate covers and phashes", sub: "Only scenes missing them; previews off", src: "Stash", heavy: true, icon: "gen", c: "bl",
       q: Q.generate, input: () => ({ covers: true, phashes: true, overwrite: false }) },
@@ -324,7 +337,7 @@
     if (ek) {
       const x = extOf(ek[1], ek[2]);
       return { name: x ? x.name : `${ek[1]}: ${ek[2]}`, sub: tc(EXT_SUB_ZH, EXT_SUB), src: x ? x.name : ek[1], heavy: false, icon: x ? x.icon : "list", c: "or",
-        q: Q.task, plugin: ek[1], task: ek[2], min: x ? x.min : "", ext: true };
+        q: Q.task, plugin: ek[1], task: ek[2], min: x ? x.min : "", ext: true, routineOnly: !!(x && x.routineOnly) };
     }
     const ap = /^ap:(\w+)$/.exec(String(k || "")), a = ap && AP_STEPS.find((x) => x[0] === ap[1]);
     if (a) return { name: a[2], sub: a[7], src: kitName(a[1]), heavy: false, icon: a[3], c: "or", kit: a[1], q: Q.kitscan, plugin: a[1], task: a[4], args: a[5], min: a[6], only: true, ap: true, writes: true };
@@ -333,7 +346,7 @@
     const kit = m && KITS.find((x) => x[0] === m[1]);
     // 0.5.0: a toolkit's second step (kit is the plugin; only: no browser fallback)
     const ks = m && !kit && KIT_STEPS.find((x) => x[0] === m[1]);
-    if (ks) return { name: ks[2], sub: ks[7], src: kitName(ks[1]), heavy: false, icon: ks[3], c: "or", kit: ks[1], q: Q.kitscan, plugin: ks[1], task: ks[4], args: ks[5], min: ks[6], only: true, runKind: ks[8] };
+    if (ks) return { name: ks[2], sub: ks[7], src: kitName(ks[1]), heavy: false, icon: ks[3], c: "or", kit: ks[1], q: Q.kitscan, plugin: ks[1], task: ks[4], args: ks[5], min: ks[6], only: true, runKind: ks[8], routineOnly: !!ks[9] };
     if (!kit) return null;
     return { name: `${kit[1]} scan`, sub: KIT_SAVES.includes(kit[0]) ? KIT_SAVES_SUB : "Reads only, planned on the server; what it finds waits on its page", src: kit[1], heavy: false, icon: kit[2], c: "or", kit: kit[0],
       q: Q.kitscan, plugin: kit[0], task: kit[3], args: { mode: "scan" }, min: kit[4], saves: KIT_SAVES.includes(kit[0]) };
@@ -472,7 +485,12 @@
   }
 
   // ── Schedules (local time) ──────────────────────────────────────────────
-  // sched: { freq: daily | weekly | monthly | hand, time: "HH:MM", dow: 0-6 }
+  // sched: { freq: daily | weekly | days | monthly | hand, time: "HH:MM", dow: 0-6, days: [0-6] }
+  // 0.8.0 (a forum user: "scanning four days a week might be more suitable"): "days", the weekdays ticked
+  function schedDays(v, dow) {
+    const out = Array.isArray(v) ? [...new Set(v.map((x) => +x).filter((x) => Number.isInteger(x) && x >= 0 && x <= 6))].sort((a, b) => a - b) : [];
+    return out.length ? out : [Math.max(0, Math.min(6, +dow || 0))];
+  }
   // Monthly is the first <dow> of the month, as Stash users plan maintenance.
   function parseHM(s) {
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || "").trim());
@@ -482,12 +500,13 @@
   function dayMatch(s, d) {
     if (s.freq === "daily") return true;
     if (s.freq === "weekly") return d.getDay() === (+s.dow || 0);
+    if (s.freq === "days") return schedDays(s.days, s.dow).includes(d.getDay());
     if (s.freq === "monthly") return d.getDay() === (+s.dow || 0) && d.getDate() <= 7;
     return false;
   }
   function nextRun(s, from) {
     const t = s && parseHM(s.time);
-    if (!t || !["daily", "weekly", "monthly"].includes(s.freq)) return 0;
+    if (!t || !["daily", "weekly", "days", "monthly"].includes(s.freq)) return 0;
     const b = new Date(from);
     for (let i = 0; i <= 40; i++) {
       const c = new Date(b.getFullYear(), b.getMonth(), b.getDate() + i, t.h, t.m, 0, 0);
@@ -497,7 +516,7 @@
   }
   function lastDue(s, now) {
     const t = s && parseHM(s.time);
-    if (!t || !["daily", "weekly", "monthly"].includes(s.freq)) return 0;
+    if (!t || !["daily", "weekly", "days", "monthly"].includes(s.freq)) return 0;
     const b = new Date(now);
     for (let i = 0; i <= 40; i++) {
       const c = new Date(b.getFullYear(), b.getMonth(), b.getDate() - i, t.h, t.m, 0, 0);
@@ -520,6 +539,11 @@
     const t = parseHM(s.time), at = t ? `${pad2(t.h)}:${pad2(t.m)}` : "?";
     if (s.freq === "daily") return tc(`每天 ${at}`, `Every day at ${at}`);
     if (s.freq === "weekly") return `${dayName(+s.dow || 0)} ${at}`;
+    if (s.freq === "days") {
+      const ds = schedDays(s.days, s.dow);
+      if (isZh()) return `${ds.length === 7 ? "每天" : WEEK.filter((d) => ds.includes(d)).map((d) => DAY_SHORT_ZH[d]).join("、")} ${at}`;
+      return `${ds.length === 7 ? "Every day" : WEEK.filter((d) => ds.includes(d)).map((d) => DAYS[d].slice(0, 3)).join(", ")} at ${at}`;
+    }
     if (s.freq === "monthly") return tc(`每月第一个${dayName(+s.dow || 0)} ${at}`, `First ${DAYS[+s.dow || 0]} of the month at ${at}`);
     return tc("手动", "By hand");
   }
@@ -530,6 +554,7 @@
     if (!t) return "";
     if (s.freq === "daily") return `${t.m} ${t.h} * * *`;
     if (s.freq === "weekly") return `${t.m} ${t.h} * * ${+s.dow || 0}`;
+    if (s.freq === "days") return `${t.m} ${t.h} * * ${schedDays(s.days, s.dow).join(",")}`;
     if (s.freq === "monthly") return `${t.m} ${t.h} 1-7 * *`;
     return "";
   }
@@ -569,13 +594,41 @@
       ...r,
       id: String(r.id || ""), name: String(r.name || "Routine"),
       steps: Array.isArray(r.steps) ? r.steps.map(String) : [],
-      sched: { ...s, freq: ["daily", "weekly", "monthly", "hand"].includes(s.freq) ? s.freq : "hand", time: parseHM(s.time) ? s.time : "02:00", dow: Math.max(0, Math.min(6, +s.dow || 0)) },
+      sched: { ...s, freq: ["daily", "weekly", "days", "monthly", "hand"].includes(s.freq) ? s.freq : "hand", time: parseHM(s.time) ? s.time : "02:00", dow: Math.max(0, Math.min(6, +s.dow || 0)),
+        days: schedDays(s.days, s.dow) },
+      ...(scanOpts(r) ? { scan: scanOpts(r) } : {}),
       where: r.where === "server" ? "server" : "browser",
       on: r.on !== false, idle: r.idle !== false, holdPlay: r.holdPlay !== false, onFail: r.onFail === "continue" ? "continue" : "stop",
     };
   }
+  // 0.8.0: a routine's Scan step: { folders, newOnly } (TasksToolkit.py scan_opts); null: the whole library, as before
+  // (a forum user with 14 TB; the user: "is there a way to make it scan only download folder")
+  function scanOpts(r) {
+    const o = r && isObj(r.scan) ? r.scan : null;
+    if (!o) return null;
+    const folders = [];
+    for (const f of Array.isArray(o.folders) ? o.folders : []) { const v = String(f || "").trim(); if (v && v.length <= 1000 && !folders.includes(v)) folders.push(v); }
+    const out = { folders: folders.slice(0, 20), newOnly: o.newOnly === true };
+    return out.folders.length || out.newOnly ? out : null;
+  }
+  function scanWords(o) {
+    if (!o) return "";
+    const where = o.folders.length ? o.folders.join(", ") : "the whole library";
+    return o.newOnly ? `only what is new in ${where}` : where;
+  }
+  // a folder typed for Scan: inside one of Stash's library folders (the server checks it again)
+  function inLibrary(p, libs) {
+    const n = (x) => String(x || "").replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+    const q = n(p);
+    return (libs || []).some((l) => { const r = n(l); return q === r || q.startsWith(`${r.replace(/\/$/, "")}/`); });
+  }
   // Steps a routine may hold: the safe catalogue, nothing else
-  const routineSteps = (ks) => (ks || []).filter((k) => { const c = catOf(k); return !!c && !c.ap; });
+  // 0.9.2 (user: "does it also run archive toolkit's pick and archive as a task ?", then "do 2"): Archive
+  // Toolkit's "Archive ready scenes" may be a routine step too (it moves files: marked so in the editor,
+  // the same clean Ready scenes, one capped batch, each move logged with Undo, as from Autopilot); the
+  // Overview's safe list never offers it. Other Autopilot steps stay Autopilot's.
+  const ROUTINE_AP = ["ap:archive"];
+  const routineSteps = (ks) => (ks || []).filter((k) => { const c = catOf(k); return !!c && (!c.ap || ROUTINE_AP.includes(k)); });
 
   // ── The queue ─────────────────────────────────────────────────────────────
   // items: { id, k, src: { t: safe | you | routine | tonight, name, rid, run, idx, of }, at, held, after, idle, hold }
@@ -587,6 +640,9 @@
   function enqueueRoutine(d, r, now, due) {
     const run = newId("r", now);
     const items = enqueue(d, r.steps, { t: "routine", name: r.name, rid: r.id, run }, now, { idle: !!r.idle, hold: r.holdPlay !== false });
+    // 0.8.0: the routine's Scan options ride on its Scan step
+    const so = scanOpts(r);
+    if (so) for (const it of items) if (it.k === "scan") it.scan = so;
     const i = d.routines.findIndex((x) => x.id === r.id);
     if (i >= 0) d.routines[i] = { ...d.routines[i], takenDue: due || d.routines[i].takenDue || 0, cur: { run, at: now, ok: 0, failed: 0, of: items.length } };
     return items;
@@ -816,7 +872,7 @@
       // 0.6.9: another plugin's task, offered for routines
       if (kit.ext) {
         const k = kit.ext.key, ce = catOf(k), at4 = lastOk(H, k);
-        if (!stepServer(ce, kit.version)) continue;
+        if (!stepServer(ce, kit.version) || kit.ext.routineOnly) continue;
         add({ k, need: !at4 || now - at4 > 7 * 86400000,
           title: at4 ? tc(`${ce.name}：上次运行 ${ago(at4)}`, `${ce.name}: last run ${ago(at4)}`) : tc(`${ce.name}：还没运行过`, `${ce.name}: not run yet`),
           sub: tc(`${EXT_SUB_ZH}。`, `${EXT_SUB}.`),
@@ -837,7 +893,7 @@
           : tc(`只读取；结果等你在它的页面上查看。升级到 ${c.min} 后也能从 Stash 里运行。`, `Reads only; results wait on its page. Update it to ${c.min} to run it from Stash too.`),
         fine: at2 ? `${kitName(kit.id)} ${ago(at2)}` : "" });
       // 0.5.0: its second read-only step, when the installed version has it
-      for (const ks of KIT_STEPS.filter((x) => x[1] === kit.id)) {
+      for (const ks of KIT_STEPS.filter((x) => x[1] === kit.id && !x[9])) {
         const k = `kit:${ks[0]}`, cs = catOf(k);
         if (!stepServer(cs, kit.version)) continue;
         const at3 = Math.max((kit.lastRuns || {})[ks[8]] || 0, lastOk(H, k));
@@ -870,13 +926,10 @@
       fine: op ? tc(`已优化 ${ago(op)}`, `optimised ${ago(op)}`) : "" });
     // needs a look: these write, merge or delete, so they never run by themselves
     const risks = identifyRisks(L.idDefaults);
-    if (risks.length) rows.look.push({ k: "idplain", icon: "find", c: "bl", src: "Stash",
-      title: tc("用你自己的设置识别", "Identify with your own settings"),
-      sub: tc(`你的识别设置会${risks.join("、")}。Tasks 只运行上面那个安全版本；这个由你自己启动。`,
-        `Your Identify settings ${risks.join(", ")}. Tasks only runs the safe one above; this one is yours to start.`),
+    if (risks.length) rows.look.push({ k: "idplain", icon: "find", c: "bl", src: "Stash", title: tc("用你自己的设置识别", "Identify with your own settings"),
+      sub: tc(`你的识别设置会${risks.join("、")}。Tasks 只运行上面那个安全版本；这个由你自己启动。`, `With your Identify settings, Identify ${risks.join(", ")}. Tasks only runs the safe one above; this one is yours to start.`),
       what: "Writes", pc: "ye", go: "/settings?tab=tasks", goLabel: tc("识别设置", "Identify settings") });
-    if ((L.unorg || 0) > 0) rows.look.push({ k: "unorg", icon: "check", c: "cy", src: "Stash",
-      title: tc(`${plural(L.unorg, "scene")}未标记为已整理`, `${plural(L.unorg, "scene")} not marked organized`),
+    if ((L.unorg || 0) > 0) rows.look.push({ k: "unorg", icon: "check", c: "cy", src: "Stash", title: tc(`${plural(L.unorg, "scene")}未标记为已整理`, `${plural(L.unorg, "scene")} not marked organized`),
       sub: tc("有空时看一眼。", "Have a look when you have time."), what: "Info", pc: "", go: "/scenes?c=" + encodeCriterion({ type: "organized", value: "false" }), goLabel: tc("查看它们", "See them") });
     // 0.2.1: Scenes Toolkit 0.11.0's "Fill performers from stash-box" (user:
     // "scan all scenes in the library to add missing performers again").
@@ -1015,6 +1068,11 @@
           "  AT_N=$((AT_N + 1))",
           `  go "${label}" ${shq(stepBody(k, o))}`,
           "done");
+      } else if (k === "scan" && scanOpts(r)) {
+        // 0.8.0: the chosen folders, or what is new in them: Tasks Toolkit's server part plans and starts it;
+        // the step's note confirms it ended well, so the next one starts from there
+        lines.push(`# ${label}: ${String(scanWords(scanOpts(r))).replace(/[\r\n]+/g, " ").slice(0, 300)} (Tasks Toolkit's server part plans it)`,
+          `go "${label}" ${shq(JSON.stringify({ query: Q.op, variables: { a: { mode: "scan_run", scan: JSON.stringify(scanOpts(r)) } } }))}`);
       } else if (c.kit) {
         lines.push(c.only ? `# ${label}: its Stash task, planned there with the options last kept on its page; it only reads`
           : `# ${label}: its Stash task plans the scan with the options last kept on its page; it only reads`,
@@ -1135,13 +1193,13 @@
   }
   // The scheduler's state in words: { ok, text, start (offer Start), warn }
   function schedLine(st, now, err) {
-    if (!st) return { ok: false, text: err ? tc(`调度器没有响应（${err}）。`, `Stash's scheduler did not answer (${err}).`) : tc("正在询问调度器…", "Asking Stash's scheduler…"), start: !!err };
-    if (st.supported === false) return { ok: false, text: isZh() ? "调度器无法在这里运行：需要 Linux 上的 Stash（如 Docker）。安排在 Stash 里运行的例程会等待。" : `Stash's scheduler cannot run here: ${st.error || "it needs Stash on Linux (as in Docker)"}. Routines set to run in Stash wait.`, start: false };
-    if (!st.running) return { ok: false, text: tc(`调度器没有运行${st.stopWhy ? `（${st.stopWhy}）` : ""}，安排在 Stash 里运行的例程会等待。`, `Stash's scheduler is not running${st.stopWhy ? ` (${st.stopWhy})` : ""}, so routines set to run in Stash wait.`), start: true };
+    if (!st) return { ok: false, wait: !err, text: err ? tc(`Stash 的调度器没有回应（${err}）。`, `Stash's scheduler did not answer (${err}).`) : tc("正在询问 Stash 的调度器…", "Asking Stash's scheduler…"), start: !!err };
+    if (st.supported === false) return { ok: false, text: tc(`Stash 的调度器无法在这里运行：${st.error || "需要 Linux 上的 Stash（如 Docker）"}。设为在 Stash 里运行的例程会等待。`, `Stash's scheduler cannot run here: ${st.error || "it needs Stash on Linux (as in Docker)"}. Routines set to run in Stash wait.`), start: false };
+    if (!st.running) return { ok: false, text: tc(`Stash 的调度器没有运行${st.stopWhy ? `（${st.stopWhy}）` : ""}，所以设为在 Stash 里运行的例程会等待。`, `Stash's scheduler is not running${st.stopWhy ? ` (${st.stopWhy})` : ""}, so routines set to run in Stash wait.`), start: true };
     const parts = [tc(`调度器自 ${fmtWhen(st.started || now, now)} 起运行`, `Scheduler running since ${fmtWhen(st.started || now, now)}`)];
     if (st.busy && st.busy.name) parts.push(tc(`正在运行 ${st.busy.name}${st.busy.step ? `：${st.busy.step}` : ""}`, `running ${st.busy.name} now${st.busy.step ? `: ${st.busy.step}` : ""}`));
-    else if (st.next && st.next.at) parts.push(tc(`下一项：${st.next.name} ${fmtNext(st.next.at, now)}`, `next: ${st.next.name} ${fmtNext(st.next.at, now)}`));
-    else parts.push(tc("没有定时在 Stash 里运行的例程", "no routine set to run in Stash on a timer"));
+    else if (st.next && st.next.at) parts.push(tc(`下一个：${st.next.name} ${fmtNext(st.next.at, now)}`, `next: ${st.next.name} ${fmtNext(st.next.at, now)}`));
+    else parts.push(tc("没有按定时在 Stash 里运行的例程", "no routine set to run in Stash on a timer"));
     let warn = "";
     if (st.stale) warn = tc(`它是版本 ${st.version}；会在例程之间更新到 ${st.pluginVersion}。`, `It is version ${st.version}; it changes to ${st.pluginVersion} between routines.`);
     else if (st.lastError) warn = st.lastError;
@@ -1230,28 +1288,23 @@
     // the progress of Autopilot's own job only (another job may be the one running)
     const run = ap.cur && ap.cur.job ? live(queue).find((j) => String(j.id) === String(ap.cur.job)) : null;
     const pct = run && run.progress > 0 ? ` ${Math.round(run.progress * 100)}%` : "";
-    const back = ap.backAt ? tc(`${fmtNext(ap.backAt, now)} 自动恢复开启`, `back on by itself ${fmtNext(ap.backAt, now)}`) : tc("保持关闭，直到你重新打开", "stays off until you switch it on");
-    if (!ap.on && !ap.at) return { k: "none", title: tc("Autopilot 已关闭 · 打开它，Stash 就会自己维护自己", "Autopilot is off · turn it on and Stash looks after itself"),
-      line: tc("打开后 Stash 会自己维护自己：新文件、封面、识别、自动打标签、工具包扫描、归档和备份，一次只做一项。想让 Stash 完全归你用时，随时关掉。",
-        "Turn it on and Stash looks after itself: new files, covers, Identify, Auto tag, toolkit scans, archiving and backups, one at a time. Turn it off whenever you want Stash to yourself.") };
-    if (!ap.on) return { k: "off", title: tc(`Autopilot 已关闭 · ${back} · 点击继续`, `Autopilot off · ${back} · click to carry on`),
-      line: tc(`自 ${fmtWhen(ap.at, now)} 起关闭。Stash 归你了；${back}。`, `Off since ${fmtWhen(ap.at, now)}. Stash is yours; ${back}.`) };
-    if (ap.sched && ap.sched.supported === false) return { k: "nosched", title: tc("Autopilot 需要 Stash 的调度器，而它只能在 Linux 上的 Stash（例如 Docker）里运行", "Autopilot needs Stash's scheduler, which runs only on a Linux Stash (as in Docker)"),
-      line: tc("已打开，但它需要 Linux 上的 Stash（例如 Docker），所以这里什么也不会发生。", "On, but it needs Stash on Linux (as in Docker), so nothing happens here.") };
-    if (ap.sched && ap.sched.running === false) return { k: "nosched", title: tc("Autopilot 已打开，但 Stash 的调度器没在运行 · 打开 Tasks 启动它", "Autopilot on, but Stash's scheduler is not running · open Tasks to start it"),
-      line: tc("已打开，但 Stash 的调度器还没运行。", "On, but Stash's scheduler is not running yet.") };
+    const back = ap.backAt ? tc(`会在 ${fmtNext(ap.backAt, now)} 自己重新打开`, `back on by itself ${fmtNext(ap.backAt, now)}`) : tc("保持关闭，直到你打开它", "stays off until you switch it on");
+    // 0.9.0: Autopilot fills the idle time; routines run at their times whatever it says
+    if (!ap.on && !ap.at) return { k: "none", title: tc("Autopilot 已关闭 · 打开它，它会在 Stash 空闲时做维护", "Autopilot is off · turn it on and it fills Stash's idle time"),
+      line: tc("已关闭。打开后，只要 Stash 空闲，它就会做维护。", "Off. Turn it on and it does the upkeep whenever Stash is free.") };
+    if (!ap.on) return { k: "off", title: tc(`Autopilot 已关闭 · ${back} · 你的例程照常运行 · 点一下继续`, `Autopilot off · ${back} · your routines still run · click to carry on`),
+      line: tc(`自 ${fmtWhen(ap.at, now)} 起关闭；${back}。`, `Off since ${fmtWhen(ap.at, now)}; ${back}.`) };
+    if (ap.sched && ap.sched.supported === false) return { k: "nosched", title: tc("Autopilot 需要 Stash 的调度器，而它只在 Linux 上的 Stash（如 Docker）里运行", "Autopilot needs Stash's scheduler, which runs only on a Linux Stash (as in Docker)"),
+      line: tc("已打开，但它需要 Linux 上的 Stash（如 Docker），所以这里什么也不会发生。", "On, but it needs Stash on Linux (as in Docker), so nothing happens here.") };
+    if (ap.sched && ap.sched.running === false) return { k: "nosched", title: tc("Autopilot 已打开，但 Stash 的调度器没有运行 · 打开 Tasks 启动它", "Autopilot on, but Stash's scheduler is not running · open Tasks to start it"),
+      line: tc("已打开，但 Stash 的调度器还没有运行。", "On, but Stash's scheduler is not running yet.") };
     const left = leftWords(jobLeft(run, now), now);
-    if (ap.cur) return { k: "run", title: tc(`Autopilot · ${stepName(ap.cur.k)}${pct}${left ? ` · ${left}` : ""} · 点击暂停并清空 Stash 的队列`,
-        `Autopilot · ${stepName(ap.cur.k)}${pct}${left ? ` · ${left}` : ""} · click to pause and clear Stash's queue`),
-      line: ap.cur.job ? tc(`正在处理 ${stepName(ap.cur.k)}${pct}${left ? `，${left}` : ""}。`, `Working on ${stepName(ap.cur.k)}${pct}${left ? `, ${left}` : ""}.`)
-        : tc(`下一步：${stepName(ap.cur.k)}，等 Stash 队列空了就开始。`, `Next: ${stepName(ap.cur.k)}, once Stash's queue is empty.`) };
-    const nx = apNext(ap), when = nx ? (nx.due <= now ? tc("现在", "now") : fmtWhen(nx.due, now)) : "";
-    const wait = ap.wait ? tc(`（${ap.wait}）`, ` (${ap.wait})`) : "";
-    return { k: "on", title: tc(`Autopilot · ${nx ? `下一项：${stepName(nx.k)} ${when}` : "没有要做的"}${wait} · 点击暂停`,
-        `Autopilot · ${nx ? `next: ${stepName(nx.k)} ${when}` : "nothing to do"}${wait} · click to pause`),
-      line: nx ? (nx.due <= now ? tc(`下一项：${stepName(nx.k)}，Stash 一空闲就开始${wait}。`, `Next: ${stepName(nx.k)}, as soon as Stash is free${wait}.`)
-        : tc(`目前都做完了。下一项：${stepName(nx.k)} ${when}。`, `All done for now. Next: ${stepName(nx.k)} ${when}.`))
-        : (ap.view && ap.view.length ? tc("这里没有它能运行的任务。", "Nothing it can run here.") : tc("30 秒内启动。", "Starting within 30 s.")) };
+    if (ap.cur) return { k: "run", title: tc(`Autopilot · ${stepName(ap.cur.k)}${pct}${left ? ` · ${left}` : ""} · 点一下暂停它（你的例程继续）`, `Autopilot · ${stepName(ap.cur.k)}${pct}${left ? ` · ${left}` : ""} · click to pause it (your routines carry on)`),
+      line: ap.cur.job ? tc(`正在做 ${stepName(ap.cur.k)}${pct}${left ? `，${left}` : ""}。`, `Working on ${stepName(ap.cur.k)}${pct}${left ? `, ${left}` : ""}.`) : tc(`下一个：${stepName(ap.cur.k)}，等 Stash 队列空了就开始。`, `Next: ${stepName(ap.cur.k)}, once Stash's queue is empty.`) };
+    const nx = apNext(ap), when = nx ? (nx.due <= now ? tc("马上", "now") : fmtWhen(nx.due, now)) : "";
+    const wait = ap.wait ? ` (${ap.wait})` : "";
+    return { k: "on", title: tc(`Autopilot · ${nx ? `下一个：${stepName(nx.k)} ${when}` : "无事可做"}${wait} · 点一下暂停它（你的例程继续）`, `Autopilot · ${nx ? `next: ${stepName(nx.k)} ${when}` : "nothing to do"}${wait} · click to pause it (your routines carry on)`),
+      line: nx ? (nx.due <= now ? tc(`下一个：${stepName(nx.k)}，Stash 一空闲就开始${wait}。`, `Next: ${stepName(nx.k)}, as soon as Stash is free${wait}.`) : tc(`目前都做完了。下一个：${stepName(nx.k)} ${when}。`, `All done for now. Next: ${stepName(nx.k)} ${when}.`)) : (ap.view && ap.view.length ? tc("这里没有它能运行的。", "Nothing it can run here.") : tc("30 秒内开始。", "Starting within 30 s.")) };
   }
   // 0.6.5 (audit 2026-11-03): Esc in a sheet. In a text box or menu it
   // only leaves the box (as the other toolkits do); then, with the routine
@@ -1263,15 +1316,10 @@
     if (typing) return "blur";
     return sh.kind === "edit" && sh.orig !== undefined && JSON.stringify(sh.r) !== sh.orig && !sh.warned ? "warn" : "close";
   }
-  // 0.6.6 (the user's decision after the 2026-11-03 audit): Autopilot runs
-  // only reads, so a toolkit scan that may save (KIT_SAVES) is not in its
-  // tree (AP_TREE in the .py). The first switch-on turns timed routines off
-  // because their steps are in the tree; a routine with such a step would
-  // lose it there, so it stays on. Pure, tested.
-  const apSaves = (k) => KIT_SAVES.some((id) => k === `kit:${id}`);
-  function apTakes(r) {
-    return !!(r && r.on && r.sched && r.sched.freq !== "hand" && !(r.steps || []).some(apSaves));
-  }
+  // 0.9.0: routines Autopilot turned off in 0.6.0 to 0.8.x (their apOff
+  // mark): it no longer does, so the page offers to turn them back on.
+  // Pure, tested.
+  const apTaken = (routines) => (routines || []).filter((r) => r && r.apOff && !r.on && r.sched && r.sched.freq !== "hand");
   // What the switch going off did, in words
   // 0.6.9 (audit 2026-11-10): the tab in the address (?tab=), other parameters kept
   const TAB_KEYS = ["overview", "routines", "viewer"];
@@ -1291,7 +1339,9 @@
     // 0.7.0: away (idleNow), nothing is read, except by the runner tab while
     // a step runs: the queue every 30 s and the data every 5 min until it ends
     if (o.idle) { const keep = !!(o.mine && o.cur); return { q: keep ? 30000 : Infinity, data: keep ? 5 * 60000 : Infinity }; }
-    const q = !o.visible ? (o.mine && o.busy ? 30000 : Infinity) : o.mine || o.page ? 0 : 10000;
+    // 0.8.1 (Impeccable audit 2026-12-02: a jobQueue read every 3 s on an idle Stash, the page never quiet):
+    // `quiet` (nothing runs or waits anywhere, nothing started lately) reads every 12 s
+    const q = !o.visible ? (o.mine && o.busy ? 30000 : Infinity) : o.mine || o.page ? (o.quiet ? 12000 : 0) : 10000;
     const data = !o.mine ? Infinity : !o.visible ? 5 * 60000 : o.page ? (o.busy ? 10000 : 30000) : o.busy ? 15000 : 5 * 60000;
     return { q, data };
   }
@@ -1319,11 +1369,11 @@
   }
 
   if (window.__TasksToolkitI18nTest) {
-    window.__TasksToolkitI18nTestHooks = { extKits, extKey, EXT_SUB, tabOf, tabUrl, readEvery, idleAfter, idleNow, IDLE_MAX_MS, IDLE_MIN_MS, PLUGIN_VERSION, DATA_KEYS, CAT, Q, KITS, KIT_STEPS, stepServer, ORDER, catOf, stepName, safeOrder, safeIdentifyInput, idEndpoints, identifyRisks, ID_FIELDS, ID_FILTER,
+    window.__TasksToolkitI18nTestHooks = { schedDays, WEEK, dayMatch, scanOpts, scanWords, inLibrary, extKits, extKey, EXT_SUB, tabOf, tabUrl, readEvery, idleAfter, idleNow, IDLE_MAX_MS, IDLE_MIN_MS, PLUGIN_VERSION, DATA_KEYS, CAT, Q, KITS, KIT_STEPS, stepServer, ORDER, catOf, stepName, safeOrder, safeIdentifyInput, idEndpoints, identifyRisks, ID_FIELDS, ID_FILTER,
       GUARDS, heavyJob, classifyDesc, inNight, gate, firstReady, parseHM, nextRun, lastDue, dueState, schedWords, cronLine, readData, writeData, normRoutine,
       routineSteps, enqueue, enqueueRoutine, moveItem, pushHist, finishCur, histFilter, histCounts, timePerPlugin, lastOk, estimate, overview, recommend,
       applyRecommended, serverScript, stepBody, shSafe, kitServer, verAtLeast, autotagTitle, navPlan, shq, slugOf, fmtDur, fmtAgo, fmtWhen, HIST_MAX, GRACE_MS, LONG_MS, suiteData, lockFree,
-      tickOn, nextTicks, serverHist, SCAN_STALE_MS, fmtNext, schedLine, keepAliveScript, AP_STEPS, apEvery, apNext, apState, apOffWords, jobLeft, leftWords, navInfo, jobName, starterRoutines, sheetEsc, apTakes, KIT_SAVES, RT };
+      tickOn, nextTicks, serverHist, SCAN_STALE_MS, fmtNext, schedLine, keepAliveScript, AP_STEPS, apEvery, apNext, apState, apOffWords, jobLeft, leftWords, navInfo, jobName, starterRoutines, sheetEsc, apTaken, overviewScan, ROUTINE_AP, KIT_SAVES, RT };
     return;
   }
 
@@ -1404,7 +1454,7 @@
     tab: ["overview", "routines", "viewer"].includes(prefs.tab) ? prefs.tab : "overview",
     data: null, dataAt: 0, dataErr: "", lib: null, libAt: 0, libErr: "", loading: false,
     queue: [], queueAt: 0, queueErr: "", why: {}, kits: {}, kitVer: {}, notes: null, notesErr: "", server: "", sched: null, schedErr: "",
-    hf: "all", hmore: 25, fold: {}, sheet: null, armed: null, armTimer: 0, force: "", missed: [],
+    hf: "all", hmore: 10, fold: {}, open: {}, sheet: null, armed: null, armTimer: 0, force: "", missed: [],
     ap: null, apErr: "",
     login: null, idleMs: IDLE_MAX_MS, idle: false, idleKeep: false,   // 0.7.0: Stash's login; whether this browser counts as away
   };
@@ -1452,7 +1502,7 @@
     idable: findScenes(filter: { per_page: 0 }, scene_filter: { is_missing: "stash_id", NOT: { is_missing: "phash" } }) { count }
     unorg: findScenes(filter: { per_page: 0 }, scene_filter: { organized: false }) { count }
     recent: findScenes(filter: { per_page: 0 }, scene_filter: { created_at: { value: $since, modifier: GREATER_THAN } }) { count }
-    configuration { general { stashBoxes { endpoint name } } plugins(include: ${JSON.stringify(KITS.map((k) => k[0]).concat(PLUGIN_ID))}) }
+    configuration { general { stashBoxes { endpoint name } stashes { path } } plugins(include: ${JSON.stringify(KITS.map((k) => k[0]).concat(PLUGIN_ID))}) }
     plugins { id name enabled version }
   }`;
   const ID_DEFAULTS_Q = `{ configuration { defaults { identify { sources { source { stash_box_endpoint scraper_id } }
@@ -1501,7 +1551,8 @@
           page: C[id] && C[id].page, items: (S.kits[id] && S.kits[id].items) || [] };
       }).concat(extList().map((x) => ({ id: x.id, ext: x, present: on(x.id), installed: on(x.id), version: S.kitVer[x.id] || "", lastScan: 0, lastRuns: {}, items: [] })));
       const L = { scenes: d.all.count, nophash: d.nophash.count, nocover: d.nocover.count, idable: d.idable.count, unorg: d.unorg.count, recent: d.recent.count,
-        boxes: (d.configuration.general && d.configuration.general.stashBoxes) || [], idDefaults: prev ? prev.idDefaults : null, kits,
+        boxes: (d.configuration.general && d.configuration.general.stashBoxes) || [],
+        libs: ((d.configuration.general && d.configuration.general.stashes) || []).map((x) => x && x.path).filter(Boolean), idDefaults: prev ? prev.idDefaults : null, kits,
         sd: { on: sdOn, lastBackup: (prev && prev.sd && prev.sd.lastBackup) || 0 }, autotag: prev ? prev.autotag : null, pending: prev ? {} : { autotag: true } };
       S.lib = L; S.libAt = Date.now();
       render();
@@ -1593,9 +1644,8 @@
   // ═══ Autopilot's switch (0.6.0) ════════════════════════════════════════════
   // Read every 30 s by this browser's runner tab (or the page) while it is
   // visible, a Python call each time, and shared with the other tabs through
-  // localStorage; a click reads it at once. The browser's own queue follows
-  // the switch: held while it is off (marked apHold, so only that hold is
-  // let go when it is back on).
+  // localStorage; a click reads it at once. (0.6.0 to 0.8.x: the browser's
+  // own queue followed the switch; 0.9.0 lets that hold go, see apSyncHold.)
   const AP_KEY = "TasksToolkitI18nAp";
   const AP_POLL_MS = 30000;
   let apAt = 0, apBusy = false;
@@ -1616,27 +1666,18 @@
     apBusy = false;
     return S.ap;
   }
+  // 0.9.0 (routines "always take priority over auto pilot"): the browser's
+  // queue no longer follows the switch (0.6.0 to 0.8.x held it while
+  // Autopilot was off, so a routine run in this browser, Run now and Run
+  // them waited). A hold the switch set (apHold) is let go; a Hold all of
+  // the user's own (no apHold) stays.
   function apSyncHold(ap) {
-    if (!ap || !S.data) return Promise.resolve();
-    const R = S.data.runner;
-    if (!(ap.held && !R.hold) && !(ap.on && R.apHold)) return Promise.resolve();
+    if (!S.data || !S.data.runner.apHold) return Promise.resolve();
     return save((d) => {
-      if (ap.held && !d.runner.hold) { d.runner.hold = true; d.runner.apHold = true; return d; }
-      if (ap.on && d.runner.apHold) { d.runner.hold = false; delete d.runner.apHold; return d; }
-      return null;
-    }).catch((e) => saveFailed("saved", tc("Autopilot 的保持", "the queue's hold for Autopilot"), e));
-  }
-  // The first switch-on: timed routines off (kept; their steps are in the tree)
-  async function apTakeRoutines() {
-    let names = [];
-    await save((d) => {
-      names = [];
-      const now = Date.now();
-      for (const r of d.routines) if (apTakes(r)) { r.on = false; r.apOff = now; r.edited = now; names.push(r.name); }
-      return names.length ? d : null;
-    });
-    apKeep(await serverOp("autopilot_set", { taken: String(Date.now()) }));
-    return names;
+      if (!d.runner.apHold) return null;
+      d.runner.hold = false; delete d.runner.apHold;
+      return d;
+    }).catch((e) => saveFailed("saved", "the queue's hold for Autopilot", e));
   }
   async function apSwitch(on) {
     const was = apNow();
@@ -1644,21 +1685,20 @@
     apAt = Date.now();
     renderNav(); render();
     let r;
-    try { r = await serverOp("autopilot", { on: on ? "1" : "0" }); }
-    catch (e) { S.ap = was; renderNav(); render(); toast(tc(`Autopilot 未切换：${e.message}`, `Autopilot not switched: ${e.message}`), "error"); return; }
+    // 0.9.0: switched off, it clears Stash's queue as before but never a
+    // routine's job: the one this browser runs for a routine is named here
+    // (the scheduler's own it knows)
+    const cur = S.data && S.data.runner && S.data.runner.cur;
+    const keep = !on && cur && cur.job && cur.src && cur.src.t === "routine" ? String(cur.job) : "";
+    try { r = await serverOp("autopilot", keep ? { on: on ? "1" : "0", keep } : { on: on ? "1" : "0" }); }
+    catch (e) { S.ap = was; renderNav(); render(); toast(tc(`Autopilot 没能打开：${e.message}`, `Autopilot not switched: ${e.message}`), "error"); return; }
     apKeep(r);
     if (!S.data) { try { await loadData(); } catch (_) {} }
     await apSyncHold(r);
-    let took = [];
-    if (on && !r.taken) { try { took = await apTakeRoutines(); } catch (e) { toast(tc(`你的例程没有被关闭：${e.message}`, `Your routines were not turned off: ${e.message}`), "error"); } }
     if (on && r.sched && r.sched.running === false && r.sched.supported !== false) await loadSched(true);
     renderNav(); render();
     if (!on) toast(apOffWords(r), (r.left || []).length || r.error ? "warn" : "done");
-    else {
-      const stl = apState(apNow(), S.queue, Date.now()).line, tail = isZh() ? stl : stl.replace(/^On[^.]*\. /, "");
-      toast(tc(`Autopilot 已开启：${tail}${took.length ? ` ${took.join("、")} 现已关闭（保留着）：Autopilot 会跑它们的步骤。` : ""}`,
-        `Autopilot on: ${tail}${took.length ? ` ${took.join(", ")} ${took.length === 1 ? "is" : "are"} off now (kept): Autopilot runs their steps.` : ""}`), "done");
-    }
+    else toast(tc(`Autopilot 已打开。${apState(apNow(), S.queue, Date.now()).line.replace(/^已打开[，,]?但?/, "")}你的例程仍然优先。`, `Autopilot on: ${apState(apNow(), S.queue, Date.now()).line.replace(/^On[^.]*\. /, "")} Your routines still go first.`), "done");
   }
   async function apSet(args) {
     try { apKeep(await serverOp("autopilot_set", args)); render(); }
@@ -1731,6 +1771,17 @@
       if (!job && /^nothing/i.test(msg)) return { done: true, note: msg };
       return { job, note: msg, kit: c.kit };
     }
+    // 0.8.0: a routine's Scan of chosen folders or of what is new: the server part plans and starts it
+    if (it.k === "scan" && scanOpts(it)) {
+      let r = null, why = "";
+      // 0.9.1: the Overview's Scan (scanAuto) falls back to Stash's own scan when the server part does not answer; a routine's choice fails as before
+      try { r = await serverOp("scan_run", { scan: JSON.stringify(scanOpts(it)) }); } catch (e) { if (!it.scanAuto) throw e; why = e.message; }
+      if (!why) {
+        if (!r || r.nothing || !r.job) return { done: true, note: String((r && r.label) || "Nothing new to scan") };
+        return { job: String(r.job), note: String(r.label || ""), scJob: String(r.job) };
+      }
+      it.fallback = `the whole library: the server part did not answer (${why})`;
+    }
     if (c.special === "autotag") {
       let r = null, why = "";
       try { r = await serverOp("autotag_run"); } catch (e) { why = e.message; }
@@ -1762,7 +1813,7 @@
     const r = await gql(c.q, c.input ? { i: c.input() } : undefined);
     const v = r && Object.values(r)[0];
     if (c.sync) return { done: true, note: "" };
-    return { job: v == null ? "" : String(v) };
+    return it.fallback ? { job: v == null ? "" : String(v), note: it.fallback } : { job: v == null ? "" : String(v) };
   }
 
   // 0.7.0: activity (idleAfter). This tab's own time, and the newest any
@@ -1808,7 +1859,8 @@
       // 0.6.9 (audit 2026-11-10): how often, in readEvery: no queue read from
       // a hidden tab unless it runs something here; the data every 10 s on
       // the page only while something runs or waits
-      const ev = readEvery({ visible, mine, page: !!pageEl, busy, idle, cur });
+      const quiet = !busy && !cur && !live(S.queue).length && now - (S.actAt || 0) > 20000;
+      const ev = readEvery({ visible, mine, page: !!pageEl, busy, idle, cur, quiet });
       if (now - lastQ >= ev.q) {
         try { S.queue = await readQueue(); S.queueErr = ""; } catch (e) { S.queueErr = e.message; }
         S.queueAt = lastQ = Date.now();
@@ -1905,6 +1957,8 @@
     // 0.2.0: Auto tag on the new folders ended well: the server part moves its
     // mark (only for that job), so the next one starts from here
     if (result === "ok" && c.atJob) serverOp("autotag_done", { job: c.atJob }).catch((e) => log(e.message));
+    // 0.8.0: a Scan of what is new ended well: its mark moves, so the next one starts from here
+    if (result === "ok" && c.scJob) serverOp("scan_done", { job: c.scJob }).catch((e) => log(e.message));
     return save((d) => (d.runner.cur && d.runner.cur.id === c.id ? finishCur(d, result, note, Date.now()) : null)).then(() => {
       if (result !== "ok") toast(`${endWords(c.k, result, note)}${tc("。", ".")}`, result === "failed" ? "error" : "warn");
     }).catch((e) => saveFailed("written to History", stepName(c.k), e));
@@ -1957,7 +2011,7 @@
     if (res.done) { await end(claimed, res.result || "ok", res.note || ""); return; }
     await save((d) => {
       if (!d.runner.cur || d.runner.cur.id !== claimed.id) return null;
-      d.runner.cur = { ...d.runner.cur, job: res.job || "", kit: res.kit || "", note: res.note || "", atJob: res.atJob || "", atMore: !!res.atMore, startedAt: Date.now() };
+      d.runner.cur = { ...d.runner.cur, job: res.job || "", kit: res.kit || "", note: res.note || "", atJob: res.atJob || "", atMore: !!res.atMore, scJob: res.scJob || "", startedAt: Date.now() };
       return d;
     }).catch((e) => saveFailed("saved", tc(`${stepName(claimed.k)} 的任务`, `${stepName(claimed.k)}'s job`), e));
   }
@@ -1972,11 +2026,18 @@
   }
 
   // ── What the buttons do ──────────────────────────────────────────────────
+  // 0.9.1 (user: "does it actually only scan new files or the whole library
+  // cuz that would be a lot"; "yes do that"): a Scan queued from the
+  // Overview scans only the folders changed since the last such scan (the
+  // routines' 0.8.0 option, scan_run); "Whole library" in the row's details
+  // (a preference of this browser) goes back to Stash's full walk. Pure, tested.
+  function overviewScan(whole) { return whole ? null : { folders: [], newOnly: true }; }
   async function queueSteps(ks, src, more) {
     if (!ks.length) return;
     try {
-      await save((d) => { enqueue(d, ks, src, Date.now(), more); return d; });
-      toast(ks.length === 1 ? tc(`${stepName(ks[0])}：已加入这里的队列，限制允许时就会开始。`, `${stepName(ks[0])}: sent to the queue here; it starts when the guards allow.`) : tc(`${plural(ks.length, "task")}已加入队列；会逐个发送给 Stash。`, `${plural(ks.length, "task")} queued here; they go to Stash one at a time.`), "done");
+      const so = overviewScan(prefs.scanWhole === true);
+      await save((d) => { const items = enqueue(d, ks, src, Date.now(), more); if (so) for (const it of items) if (it.k === "scan" && !it.scan) { it.scan = so; it.scanAuto = true; } return d; });
+      toast(ks.length === 1 ? tc(`${stepName(ks[0])}：已在这里排入队列；等守卫允许时就开始。`, `${stepName(ks[0])}: sent to the queue here; it starts when the guards allow.`) : tc(`${plural(ks.length, "task")}已在这里排队；它们会一项一项地发给 Stash。`, `${plural(ks.length, "task")} queued here; they go to Stash one at a time.`), "done");
       tick();
     } catch (e) { toast(tc(`未加入队列：${e.message}`, `Not queued: ${e.message}`), "error"); }
   }
@@ -2057,6 +2118,7 @@
     bolt: '<path d="M9 2L4 9h4l-1 5 5-7H8z"/>',
     list: '<path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/>',
     marker: '<path d="M4 2.5h8v11l-4-3-4 3z"/>',
+    sliders: '<path d="M2.5 4h7M12.5 4h1M11 2.5v3M2.5 8h1M6.5 8h7M5 6.5v3M2.5 12h7M12.5 12h1M11 10.5v3"/>',
   };
   const ic = (n, st) => `<svg class="tt-ic" viewBox="0 0 16 16" aria-hidden="true"${st ? ` style="${st}"` : ""}>${ICON[n] || ICON.list}</svg>`;
   const tok = (c) => (c ? `var(--sx-${c})` : "var(--sx-tx1b)");
@@ -2108,15 +2170,18 @@
     else body = S.tab === "routines" ? routinesHtml(now) : S.tab === "viewer" ? viewerHtml(now) : overviewHtml(now);
     const html = `<div class="tt" data-tab="${S.tab}">
       <div class="tt-head"><h1 class="tt-title">${ic("tasks")}${tc("任务", "Tasks")}</h1><span class="tt-read">${readLine(now)}</span>
-        <div class="tt-tabs" role="tablist" aria-label="${tc("任务", "Tasks")}">${TABS.map(([k, l, i, c, key]) => `<button class="tt-tab${S.tab === k ? " on" : ""}" role="tab" aria-selected="${S.tab === k}" style="--tc:var(--sx-${c})" data-tab="${k}" title="${tabLabel(k, l)} (${key})">${ic(i)}${tabLabel(k, l)}</button>`).join("")}</div></div>
-      ${missedHtml(now)}${idleHtml()}
-      ${body}</div>`;
+        <div class="tt-tabs" role="tablist" aria-label="${tc("任务", "Tasks")}">${TABS.map(([k, l, i, c, key]) => `<button class="tt-tab${S.tab === k ? " on" : ""}" role="tab" id="tt-tab-${k}" aria-controls="tt-panel" aria-selected="${S.tab === k}" tabindex="${S.tab === k ? 0 : -1}" style="--tc:var(--sx-${c})" data-tab="${k}" title="${tabLabel(k, l)} (${key})">${ic(i)}${tabLabel(k, l)}</button>`).join("")}</div>
+        ${S.data ? `<button class="tt-btn tt-gear" data-a="settings" title="${tc("对 Stash 轻一点、Autopilot 夜间行为、Stash 的调度器", "Go easy on Stash, Autopilot at night, Stash's scheduler")}">${ic("sliders")}<span class="tt-glabel">${tc("设置", "Settings")}</span></button>` : ""}</div>
+      <div id="tt-panel" role="tabpanel" aria-labelledby="tt-tab-${S.tab}">${missedHtml(now)}${idleHtml()}
+      ${body}</div></div>`;
     if (soft && html === lastHtml) return;
     lastHtml = html;
     const fk = focusKey(pageEl);
     pageEl.innerHTML = html;
     refocus(pageEl, fk);
     showPickedTab(pageEl);
+    // 0.9.0: the Settings sheet shows what the page knows (the scheduler's state, Autopilot's switch)
+    if (S.sheet && S.sheet.kind === "settings") renderSheet();
   }
   // Design review 2026-11-25: the page and its sheets are redrawn whole (the
   // 3 s tick redraws when a time or a percentage changed), which dropped the
@@ -2172,108 +2237,180 @@
   }
 
   // ── Overview ─────────────────────────────────────────────────────────────
+  // 0.9.0 (user: "very dense full of text ... hard to use and intimidating",
+  // "Autopilot is the auto version of Routines. autopilot is more mindless
+  // but routines is what you exactly want it to do on the schedule. it
+  // should be clear", "they always take priority over auto pilot. auto pilot
+  // is for idle times"): one column. Set-up steps until done; what happens
+  // now in one sentence with the one button; the two ways Stash runs by
+  // itself side by side; the to-do list as short rows whose details open on
+  // a click. The guards moved to Settings, the side cards are gone.
   function overviewHtml(now) {
     if (S.libErr && !S.lib) return `<div class="tt-card tt-empty"><b>${tc("读不到你的媒体库", "Could not read your library")}</b><span>${esc(S.libErr)}</span><button class="tt-btn" data-a="relib">${ic("refresh")}${tc("重试", "Try again")}</button></div>`;
     if (!S.lib) return `<div class="tt-load">${tc("正在读取你的媒体库…", "Reading your library…")}<div class="tt-lbar"><i></i></div></div>`;
     const O = overview({ ...S.lib, hist: histAll() }, now, prefs.ticks);
-    const allSafe = O.safe.filter((r) => !r.quiet).length;
-    const hero = `<div class="tt-card tt-hero">
-      <div class="tt-grow"><h2>${O.total ? tc(`待处理 ${plural(O.total, "thing")} · ${fmtN(allSafe)} 项可立即运行`, `${plural(O.total, "thing")} to do · ${fmtN(allSafe)} can run now`) : tc("全部都是最新的。", "All up to date.")}</h2>
-        ${O.total ? `<p>${[O.look.filter((r) => r.what !== "Info" && !r.opt).length ? tc(`${fmtN(O.look.filter((r) => r.what !== "Info" && !r.opt).length)} 项需要你查看`, `${fmtN(O.look.filter((r) => r.what !== "Info" && !r.opt).length)} need${O.look.filter((r) => r.what !== "Info" && !r.opt).length === 1 ? "s" : ""} your review`) : "", O.long.length ? tc(`${fmtN(O.long.length)} 项留到今晚更好`, `${fmtN(O.long.length)} best left for tonight`) : ""].filter(Boolean).join(tc("、", ", "))}</p>` : ""}</div>
-      <button class="tt-btn tt-go tt-big" data-a="dosafe" ${O.picked.length && !S.loading ? "" : "disabled"}>${ic("play")}${tc("运行安全项", "Run the safe ones")} <small>${S.loading ? tc("正在补齐…", "reading the rest…") : `${plural(O.picked.length, "task")}${O.pickedMs ? tc(` · 约 ${esc(fmtDur(O.pickedMs))}`, ` · about ${esc(fmtDur(O.pickedMs))}`) : ""}`}</small></button>
-      ${O.picked.length ? `<div class="tt-flow" aria-label="${tc("安全任务的运行顺序", "Order the safe tasks run in")}"><span>${tc("按此顺序：", "In this order:")}</span>${O.picked.map((k, i) => `${i ? ic("arrow") : ""}<span class="tt-fs"><b>${i + 1}</b>${esc(stepName(k).replace(/^Generate covers and phashes$/, "Generate").replace(/ scan$/, " scan"))}</span>`).join("")}
-        <span class="tt-grow"></span><span>${tc("有场景播放时暂停。", "Pauses while a scene plays.")}</span></div>` : ""}</div>`;
-    const safe = `<section><div class="tt-sh" style="--c:var(--sx-gr)"><h3>${ic("shield")}${tc("可安全运行", "Safe to run")}</h3><span class="tt-muted">${tc("只新增或只读取", "only adds or reads")}</span>
-        <span class="tt-shw">${O.safe.length ? tc(`已选 ${fmtN(O.safe.filter((r) => r.on).length)} / 共 ${fmtN(O.safe.length)}`, `${fmtN(O.safe.filter((r) => r.on).length)} of ${fmtN(O.safe.length)}`) : ""}</span>
-        <button class="tt-btn tt-sm" data-a="relib" title="${tc("重新统计数量并重新规划自动打标签", "Read the counts again and plan Auto tag afresh")}">${ic("refresh")}${tc("重新读取", "Read again")}</button></div>
-      <div class="tt-list">${O.safe.length ? O.safe.map((r) => safeRow(r)).join("") : `<div class="tt-none">${ic("check")}${tc("没有要运行的任务。", "Nothing to run.")}</div>`}</div></section>`;
-    const long = O.long.length ? `<button class="tt-fold${S.fold.long ? " open" : ""}" style="--c:var(--sx-bl)" data-a="fold" data-k="long">${ic("clock")}<span><b>${tc("今晚最合适", "Best tonight")}</b> · ${fmtN(O.long.length)}</span>${ic("chev")}</button>
-      <section class="tt-sec${S.fold.long ? " open" : ""}"><div class="tt-sh" style="--c:var(--sx-bl)"><h3>${ic("clock")}${tc("今晚最合适", "Best tonight")}</h3><span class="tt-muted">${tc("安全，但很慢", "safe, but slow")}</span></div>
-      <div class="tt-list">${O.long.map((r) => longRow(r)).join("")}</div></section>` : "";
-    const look = O.look.length ? `<button class="tt-fold${S.fold.look ? " open" : ""}" style="--c:var(--sx-ye)" data-a="fold" data-k="look">${ic("eye")}<span><b>${tc("需要你查看", "Your review")}</b> · ${fmtN(O.look.length)}</span>${ic("chev")}</button>
-      <section class="tt-sec${S.fold.look ? " open" : ""}"><div class="tt-sh" style="--c:var(--sx-ye)"><h3>${ic("eye")}${tc("需要你查看", "Your review")}</h3><span class="tt-muted">${tc("这些会改动数据，所以从不自动运行", "these change things, so they never run by themselves")}</span></div>
-      <div class="tt-list">${O.look.map((r) => lookRow(r)).join("")}</div></section>` : "";
-    const fine = O.fine.filter((r) => r.fine).map((r) => r.fine);
-    const done = fine.length ? `<div class="tt-done">${ic("check")}<b>${tc("已是最新：", "Up to date:")}</b> ${esc(fine.join(" · "))}</div>` : "";
-    const piles = S.lib.kits.some((k) => k.present && !k.ext && !(S.kits[k.id] && S.kits[k.id].items)) ? `<div class="tt-muted">${tc("正在读取工具包的结果…", "Reading the toolkits' results…")}</div>` : "";
-    return `<div class="tt-split"><div class="tt-main">${apCard(now)}${hero}${safe}${long}${look}${piles}${done}</div>${sideHtml(now, "overview")}</div>`;
+    return `<div class="tt-one">${setupHtml(now)}${nowHtml(now, O)}${lanesHtml(now)}${todoHtml(now, O)}</div>`;
   }
-  // 0.6.0: Autopilot's card: the switch, what it does now, its tree
-  function apCard(now) {
+  // The next timed routine that is on: { r, at } or null
+  function nextRoutine(now) {
+    return S.data.routines.filter((r) => r.on && r.sched.freq !== "hand")
+      .map((r) => ({ r, at: nextRun(r.sched, now) })).filter((x) => x.at).sort((a, b) => a.at - b.at)[0] || null;
+  }
+  // What runs right now, for the sentence at the top: null when nothing does
+  function nowRun(now) {
+    const R = S.data.runner, q = live(S.queue), ap = apNow();
+    const running = q.find((j) => j.status === "RUNNING");
+    if (!running && !R.cur) return null;
+    const ours = !!R.cur && (!running || String(running.id) === String(R.cur.job));
+    const apc = !ours && ap && ap.cur, apJob = !!(apc && running && String(apc.job) === String(running.id));
+    const sv = Object.entries((S.notes && S.notes.runs) || {}).find(([, v]) => v && v.result === "running");
+    const what = ours ? stepName(R.cur.k) : apJob ? stepName(apc.k) : jobName(running.description);
+    const src = ours ? R.cur.src || {} : null;
+    const by = src ? (src.t === "routine" ? `${src.name || "Routine"}${src.of > 1 ? `, step ${src.idx} of ${src.of}` : ""}` : src.t === "safe" ? "Run the safe ones" : src.t === "tonight" ? "Tonight" : "Started by you")
+      : apJob ? "Autopilot" : sv ? `${sv[0]}, in Stash` : "Started in Stash";
+    const p = running && running.progress > 0 ? running.progress : 0;
+    return { what, by, p, left: running ? leftWords(jobLeft(running, now), now) : "" };
+  }
+  function nowHtml(now, O) {
+    const run = nowRun(now);
+    if (run) return `<div class="tt-card tt-now run" role="status"><span class="tt-nowic"><span class="tt-spin"></span></span>
+      <div class="tt-grow"><h2>${esc(run.what)}${run.p ? ` <em>${Math.round(run.p * 100)}%</em>` : ""}</h2><p>${esc([run.by, run.left].filter(Boolean).join(" · "))}</p>
+        ${run.p ? `<div class="tt-track" aria-hidden="true"><i style="width:${(run.p * 100).toFixed(1)}%"></i></div>` : ""}</div>
+      <button class="tt-btn" data-tab="viewer">${tc("查看", "See it")}${ic("arrow", "width:12px;height:12px")}</button></div>`;
+    const n = O.picked.length, nr = nextRoutine(now);
+    const order = O.picked.map((k) => stepName(k)).join(tc("，然后 ", ", then "));
+    const sub = nr ? tc(`下一个例程：${nr.r.name} ${fmtNext(nr.at, now)}`, `Next routine: ${nr.r.name} ${fmtNext(nr.at, now)}`)
+      : (apNow() || {}).on ? tc("Autopilot 会在 Stash 空闲时接着做需要做的事", "Autopilot picks up whatever needs doing when Stash is free")
+      : tc("还没有会自己运行的东西", "Nothing runs by itself yet");
+    return `<div class="tt-card tt-now${n ? "" : " done"}"><span class="tt-nowic">${ic(n ? "list" : "check")}</span>
+      <div class="tt-grow"><h2>${n ? tc(`${plural(n, "thing")}可立即运行`, `${plural(n, "thing")} ready to run`) : tc("全都处理完了", "All caught up")}</h2><p>${esc(sub)}</p></div>
+      ${n || S.loading ? `<button class="tt-btn tt-go tt-big" data-a="dosafe" ${n && !S.loading ? "" : "disabled"} title="${esc(order ? tc(`按此顺序：${order}。有场景播放时暂停。`, `In this order: ${order}. Pauses while a scene plays.`) : "")}">${ic("play")}${tc("全部运行", "Run them")} <small>${S.loading ? tc("正在读取…", "reading…") : O.pickedMs ? tc(`约 ${esc(fmtDur(O.pickedMs))}`, `about ${esc(fmtDur(O.pickedMs))}`) : ""}</small></button>` : ""}</div>`;
+  }
+  // Set-up steps, only while one is left; "Not now" hides them (a UI preference)
+  function setupSteps(now) {
+    const L = schedLine(S.sched, now, S.schedErr), ap = apNow();
+    const steps = [];
+    if (!(S.sched && S.sched.supported === false)) steps.push({ done: !!L.ok, title: tc("你不在时也让 Stash 自己跑", "Let Stash run things while you are away"),
+      sub: tc("在 Stash 里启动 Tasks 的调度器，这样就不需要一直开着这个页面。", "Starts Tasks' scheduler inside Stash, so nothing needs this page open."), act: L.ok ? "" : `<button class="tt-btn tt-sm tt-go" data-a="schedstart">${ic("play", "width:12px;height:12px")}${tc("启动", "Start")}</button>` });
+    const anyOn = S.data.routines.some((r) => r.on && r.sched.freq !== "hand");
+    steps.push({ done: !!(ap && ap.on) || anyOn, title: tc("选择哪些东西自己运行", "Choose what runs by itself"),
+      sub: tc("例程完全按你设定的步骤和时间运行；中间的空闲时间由 Autopilot 填补。", "Routines run exactly what you set, at your times. Autopilot fills the idle time in between."),
+      act: `<button class="tt-btn tt-sm" data-a="apsw">${ic("bolt", "width:12px;height:12px")}${tc("打开 Autopilot", "Turn on Autopilot")}</button><button class="tt-btn tt-sm" data-tab="routines">${tc("设置例程", "Set up routines")}</button>` });
+    return steps;
+  }
+  function setupHtml(now) {
+    const steps = setupSteps(now), left = steps.filter((x) => !x.done).length;
+    if (!left || prefs.setupHide) return "";
+    return `<section class="tt-card tt-setup" aria-label="${tc("准备就绪", "Get set up")}"><div class="tt-setuph"><h2>${tc("准备就绪", "Get set up")}</h2><span class="tt-muted">${tc(`已完成 ${fmtN(steps.length - left)} / ${fmtN(steps.length)}`, `${fmtN(steps.length - left)} of ${fmtN(steps.length)} done`)}</span><span class="tt-grow"></span>
+        <button class="tt-link" data-a="setuphide">${tc("暂时不要", "Not now")}</button></div>
+      <ol>${steps.map((x, i) => `<li class="${x.done ? "done" : ""}"><span class="tt-stepn">${x.done ? ic("check") : i + 1}</span><div class="tt-grow"><b>${esc(x.title)}</b>${x.done ? "" : `<span>${esc(x.sub)}</span>`}</div>
+        ${x.done ? "" : `<div class="tt-setupa">${x.act}</div>`}</li>`).join("")}</ol></section>`;
+  }
+  // The two ways Stash runs by itself, side by side
+  function lanesHtml(now) {
     const ap = apNow(), st = apState(ap, S.queue, now), on = !!(ap && ap.on);
+    const timed = S.data.routines.filter((r) => r.sched.freq !== "hand"), onN = timed.filter((r) => r.on).length;
+    const nr = nextRoutine(now), taken = apTaken(S.data.routines);
+    const L = schedLine(S.sched, now, S.schedErr);
+    const svWait = !L.ok && L.start && S.data.routines.some((r) => r.on && r.where === "server" && r.sched.freq !== "hand");
+    const routines = `<section class="tt-card tt-lane" style="--c:var(--sx-bl)" aria-labelledby="tt-lane-r"><div class="tt-laneh">${ic("routine")}<h2 id="tt-lane-r">${tc("例程", "Routines")}</h2><span class="tt-grow"></span>
+        <span class="tt-lanetag${onN ? " on" : ""}">${onN ? tc(`已开 ${fmtN(onN)} 个`, `${fmtN(onN)} on`) : tc("没有开启的", "none on")}</span></div>
+      <p class="tt-lanep">${tc("完全按你设定的步骤和时间运行；永远排在 Autopilot 前面。", "Exactly what you set, at your times. They always go first.")}</p>
+      <div class="tt-lanenow">${nr ? `${ic("cal")}<span><b>${esc(nr.r.name)}</b> ${esc(fmtNext(nr.at, now))}</span>` : `${ic("cal")}<span>${tc("没有按时运行的", "None on a timer")}</span>`}</div>
+      ${svWait ? `<div class="tt-lanewarn">${ic("warn")}<span class="tt-grow">${tc("正在等待 Stash 的调度器", "Waiting for Stash's scheduler")}</span><button class="tt-btn tt-sm tt-go" data-a="schedstart">${tc("启动", "Start")}</button></div>` : ""}
+      ${taken.length ? `<div class="tt-lanewarn info">${ic("info")}<span class="tt-grow">${tc(`${esc(taken.map((r) => r.name).join("、"))}：以前被 Autopilot 关掉过`, `${esc(taken.map((r) => r.name).join(", "))}: turned off by Autopilot before`)}</span><button class="tt-btn tt-sm" data-a="apback">${tc("重新打开", "Turn back on")}</button></div>` : ""}
+      <button class="tt-link" data-tab="routines">${timed.length ? tc("你的例程", "Your routines") : tc("新建一个", "Set one up")}${ic("arrow", "width:12px;height:12px")}</button></section>`;
+    const auto = `<section class="tt-card tt-lane" style="--c:var(--sx-or)" aria-labelledby="tt-lane-a"><div class="tt-laneh">${ic("bolt")}<h2 id="tt-lane-a">Autopilot</h2><span class="tt-grow"></span>
+        <button class="tt-tog${on ? " on" : ""}" role="switch" aria-checked="${on}" aria-label="Autopilot" data-a="apsw"><i></i>${on ? tc("开", "On") : tc("关", "Off")}</button></div>
+      <p class="tt-lanep">${tc("在例程之间的空闲时间做维护：新文件、封面、识别、扫描、备份。", "Fills the idle time in between with the upkeep: new files, covers, Identify, scans, backups.")}</p>
+      <div class="tt-lanenow">${ic(st.k === "run" ? "play" : st.k === "nosched" ? "warn" : on ? "check" : "pause")}<span>${esc(st.line)}</span></div>
+      <button class="tt-link" data-a="fold" data-k="ap" aria-expanded="${!!S.fold.ap}">${S.fold.ap ? tc("收起列表", "Hide its list") : tc("它会做什么", "What it does")}${ic("chev", `width:12px;height:12px${S.fold.ap ? ";transform:rotate(180deg)" : ""}`)}</button></section>`;
+    return `<div class="tt-lanes">${routines}${auto}</div>${S.fold.ap ? apTreeHtml(now) : ""}`;
+  }
+  // Autopilot's list: its steps, each with its last run and when it is next due
+  function apTreeHtml(now) {
+    const ap = apNow();
     const view = (ap && ap.view) || [];
     const rows = view.filter((r) => r.why !== "not installed" && !/^needs /.test(r.why || ""));
     const absent = view.filter((r) => !rows.includes(r));
     const lastW = (r) => (r.last && r.last.at ? `${r.last.result === "ok" ? "" : `${resultZh(r.last.result)} · `}${fmtAgo(r.last.at, now)}` : tc("还没运行过", "not run yet"));
-    const nextW = (r) => tc((((ap && ap.skip) || []).includes(r.k) ? "已排除" : r.why ? whyZh(r.why) : ap && ap.cur && ap.cur.k === r.k ? "正在运行" : !r.due || r.due <= now ? "现在就该运行" : fmtWhen(r.due, now)),
-      (((ap && ap.skip) || []).includes(r.k) ? "left out" : r.why ? r.why : ap && ap.cur && ap.cur.k === r.k ? "running now" : !r.due || r.due <= now ? "due now" : fmtWhen(r.due, now)));
-    const tree = rows.length ? `<div class="tt-aptree">${rows.map((r) => { const c = catOf(r.k) || {}, out = ((ap && ap.skip) || []).includes(r.k);
-      return `<div class="tt-apr${out ? " off" : ""}${ap && ap.cur && ap.cur.k === r.k ? " cur" : ""}" style="--c:${tok(c.c)}">
-        <button class="tt-box${out ? "" : " on"}" aria-pressed="${!out}" aria-label="${out ? tc("放回", "Put back") : tc("排除", "Leave out")} ${esc(stepName(r.k))}" title="${out ? tc("把它放回", "Put it back") : tc("把它排除", "Leave it out")}" data-a="apskip" data-k="${esc(r.k)}">${out ? "" : ic("check")}</button>
-        ${ic(c.icon)}<b>${esc(stepName(r.k))}</b>${c.writes ? `<span class="tt-pill tt-ye">${tc("写入", "Writes")}</span>` : r.heavy ? `<span class="tt-pill tt-or">${tc("重", "Heavy")}</span>` : ""}
-        <span class="tt-muted">${esc(apEvery(r.every, r.after))}</span><span class="tt-grow"></span>
-        <span class="tt-apt"><span class="tt-apw" title="${esc((r.last && r.last.text) || "")}">${esc(lastW(r))}</span><span class="tt-apn">${esc(nextW(r))}</span></span></div>`; }).join("")}</div>
-      ${absent.length ? `<p class="tt-note">${tc("未安装：", "Not installed: ")}${esc(absent.map((r) => `${stepName(r.k)}${/^needs /.test(r.why) ? `（${whyZh(r.why)}）` : ""}`).join(tc("、", ", ")))}.</p>` : ""}` : `<p class="tt-note">${tc("Stash 的调度器检查过后（30 秒内）就会显示列表。", "The list shows once Stash's scheduler has looked (within 30 s).")}</p>`;
-    // 0.6.6: say which installed scan is left out, and where it can run
+    const nextW = (r) => (((ap && ap.skip) || []).includes(r.k) ? tc("已排除", "left out") : r.why ? r.why : ap && ap.cur && ap.cur.k === r.k ? tc("正在运行", "running now") : !r.due || r.due <= now ? tc("现在就该运行", "due now") : fmtWhen(r.due, now));
     const saving = ((S.lib && S.lib.kits) || []).filter((x) => x.present && KIT_SAVES.includes(x.id));
-    const savesNote = saving.length ? tc(` 只读取：${saving.map((x) => `${(catOf(`kit:${x.id}`) || {}).src || x.id} 的扫描`).join("、")} 可能会保存，所以不在列表里；例程可以运行它。`,
-      ` Only reads: ${saving.map((x) => `${(catOf(`kit:${x.id}`) || {}).src || x.id}'s scan`).join(", ")} may save, so it is not in the list; a routine can run it.`) : "";
-    const sched = ap && ap.sched && ap.sched.running === false && ap.sched.supported !== false && on ? `<button class="tt-btn tt-sm tt-go" data-a="schedstart">${ic("play", "width:12px;height:12px")}${tc("启动调度器", "Start the scheduler")}</button>` : "";
-    return `<div class="tt-card tt-ap" data-k="${st.k}">
-      <div class="tt-aph"><button class="tt-tog tt-apbig${on ? " on" : ""}" role="switch" aria-checked="${on}" data-a="apsw">${ic("bolt")}<i></i>Autopilot ${on ? tc("已开启", "on") : tc("已关闭", "off")}</button>
-        <span class="tt-grow tt-apline">${esc(st.line)}</span>${sched}
-        <button class="tt-link" data-a="fold" data-k="ap" aria-expanded="${!!S.fold.ap}">${S.fold.ap ? tc("隐藏", "Hide") : tc("显示", "Show")}${tc("它的任务", " its tasks")}</button></div>
-      ${S.fold.ap ? `<div class="tt-apbody">${tree}
-        <div class="tt-apset">${tog2("apauto", !!(ap && ap.autoOn === true), tc("忘了的话，01:00 自动帮我打开", "Back on by itself at 01:00 if I forget"))}</div>
-        <p class="tt-note">${tc("一次一项，从上往下，只要 Stash 空闲就做。关闭会停掉扫描和生成（之后会接着做，跳过已完成的部分）；正在保存你数据的任务会先做完。", "One task at a time, top first, whenever Stash is free. Off stops scans and generating (they pick up later, skipping what is done); anything saving your data finishes first.")}${savesNote}</p></div>` : ""}</div>`;
+    return `<div class="tt-aplist">${rows.length ? `<div class="tt-aptree">${rows.map((r) => { const c = catOf(r.k) || {}, out = ((ap && ap.skip) || []).includes(r.k);
+      return `<div class="tt-apr${out ? " off" : ""}${ap && ap.cur && ap.cur.k === r.k ? " cur" : ""}" style="--c:${tok(c.c)}">
+        <button class="tt-box${out ? "" : " on"}" aria-pressed="${!out}" aria-label="${out ? tc("放回", "Put back") : tc("排除", "Leave out")} ${esc(stepName(r.k))}" title="${out ? tc("放回它", "Put it back") : tc("排除它", "Leave it out")}" data-a="apskip" data-k="${esc(r.k)}">${out ? "" : ic("check")}</button>
+        ${ic(c.icon)}<b>${esc(stepName(r.k))}</b><span class="tt-muted">${esc(apEvery(r.every, r.after))}</span><span class="tt-grow"></span>
+        <span class="tt-apt"><span class="tt-apw" title="${esc((r.last && r.last.text) || "")}">${esc(lastW(r))}</span><span class="tt-apn">${esc(nextW(r))}</span></span></div>`; }).join("")}</div>`
+      : `<p class="tt-note">${tc("Stash 的调度器检查过后（30 秒内）就会显示列表。", "The list shows once Stash's scheduler has looked (within 30 s).")}</p>`}
+      <p class="tt-note">${tc("一次一项，从上往下，只在 Stash 空闲时做；例程到点会让它停下等待。", "One at a time, top first, only when Stash is free; a routine coming due makes it stop and wait.")}${absent.length ? tc(` 未安装：${esc(absent.map((r) => stepName(r.k)).join("、"))}。`, ` Not installed: ${esc(absent.map((r) => stepName(r.k)).join(", "))}.`) : ""}${saving.length ? tc(` ${esc(saving.map((x) => `${(catOf(`kit:${x.id}`) || {}).src || x.id} 的扫描`).join("、"))} 可能会保存，所以只有例程会运行它。`, ` ${esc(saving.map((x) => `${(catOf(`kit:${x.id}`) || {}).src || x.id}'s scan`).join(", "))} may save, so only a routine runs it.`) : ""}</p></div>`;
+  }
+  // The to-do list: short rows; a row's details open on a click
+  function todoHtml(now, O) {
+    const safe = O.safe.length ? `<section aria-labelledby="tt-todo"><div class="tt-sh"><h2 id="tt-todo">${tc("现在可做", "To do now")}</h2><span class="tt-muted">${tc("安全：只新增或只读取", "safe: only adds or reads")}</span><span class="tt-grow"></span>
+        <button class="tt-ib" data-a="relib" title="${tc("重新统计数量", "Read the counts again")}" aria-label="${tc("重新读取", "Read again")}">${ic("refresh")}</button></div>
+      <div class="tt-list">${O.safe.map((r) => safeRow(r)).join("")}</div></section>` : "";
+    const folds = [];
+    if (O.long.length) folds.push(["long", "clock", "bl", tc("留到今晚更好", "Best left for tonight"), O.long.length, tc("安全，但很慢", "safe, but slow"), `<div class="tt-list">${O.long.map((r) => longRow(r)).join("")}</div>`]);
+    if (O.look.length) folds.push(["look", "eye", "ye", tc("需要你处理", "Needs you"), O.look.length, tc("这些会改动内容，所以从不自己运行", "these change things, so they never run by themselves"), `<div class="tt-list">${O.look.map((r) => lookRow(r)).join("")}</div>`]);
+    const fine = O.fine.filter((r) => r.fine).map((r) => r.fine);
+    if (fine.length) folds.push(["fine", "check", "gr", tc("已是最新", "Up to date"), fine.length, "", `<ul class="tt-fine">${fine.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>`]);
+    const piles = S.lib.kits.some((k) => k.present && !k.ext && !(S.kits[k.id] && S.kits[k.id].items)) ? `<div class="tt-muted">${tc("正在读取工具包的结果…", "Reading the toolkits' results…")}</div>` : "";
+    return `${safe}${piles}${folds.length ? `<div class="tt-folds">${folds.map(([k, i, c, title, n, sub, body]) => `<div class="tt-fd${S.fold[k] ? " open" : ""}">
+      <button class="tt-fdh" style="--c:var(--sx-${c})" data-a="fold" data-k="${k}" aria-expanded="${!!S.fold[k]}">${ic(i)}<b>${esc(title)}</b><span class="tt-fdn">${fmtN(n)}</span>${sub && S.fold[k] ? `<span class="tt-muted">${esc(sub)}</span>` : ""}<span class="tt-grow"></span>${ic("chev")}</button>
+      ${S.fold[k] ? `<div class="tt-fdb">${body}</div>` : ""}</div>`).join("")}</div>` : ""}`;
   }
   const tog2 = (a, on, label) => `<button class="tt-tog${on ? " on" : ""}" aria-pressed="${!!on}" data-a="${a}"><i></i>${esc(label)}</button>`;
   function pills(r) {
     return `<span class="tt-pill">${esc(r.src || "Stash")}</span>${r.heavy ? `<span class="tt-pill tt-or">${(catOf(r.k) || {}).locks ? tc("占用 Stash", "Locks Stash") : tc("重", "Heavy")}</span>` : ""}`;
   }
+  // A row's details: what it does and where it comes from, under its name
+  const rowInfo = (r, extra) => (S.open[r.k] ? `<div class="tt-rinfo"><span>${esc(r.sub)}</span>${r.k === "scan" ? scanChoice() : ""}<div class="tt-pills">${extra || pills(r)}</div></div>` : "");
+  // 0.9.1: what Run scans, from the Scan row's details
+  function scanChoice() {
+    const whole = prefs.scanWhole === true;
+    return `<div class="tt-rowf"><div class="tt-seg" role="group" aria-label="${tc("扫描的范围", "What Scan looks at")}"><button class="${whole ? "" : "on"}" aria-pressed="${!whole}" data-a="scanwhole" data-k="0">${tc("只扫变化的文件夹", "Only changed folders")}</button><button class="${whole ? "on" : ""}" aria-pressed="${whole}" data-a="scanwhole" data-k="1">${tc("整个媒体库", "Whole library")}</button></div>
+      <span class="tt-muted">${whole ? tc("Stash 会遍历每个文件夹；仍然只处理新增和有改动的文件。", "Stash walks every folder; it still only processes new and changed files.") : tc("只扫自上次此类扫描以来有变化的文件夹；第一次会完整遍历整个媒体库一次。", "Only folders changed since the last such scan; the first one walks the whole library once.")}</span></div>`;
+  }
+  const infoBtn = (r) => `<button class="tt-ib tt-more${S.open[r.k] ? " on" : ""}" data-a="rowinfo" data-k="${esc(r.k)}" aria-expanded="${!!S.open[r.k]}" aria-label="${tc("关于", "About")} ${esc(r.title)}" title="${tc("说明", "About this")}">${ic("chev")}</button>`;
   function safeRow(r) {
     return `<div class="tt-row${r.on ? "" : " off"}" style="--c:${tok(r.c)}">
-      <button class="tt-box${r.on ? " on" : ""}" aria-pressed="${r.on}" aria-label="${tc("纳入", "Include")} ${esc(r.title)}" data-a="tick" data-k="${esc(r.k)}">${r.on ? ic("check") : ""}</button>
-      ${ic(r.icon)}<div class="tt-what"><b>${esc(r.title)}</b><span>${esc(r.sub)}</span><div class="tt-pm">${pills(r)}<span class="tt-grow"></span><span class="tt-est">${esc(fmtEst(r.est))}</span></div></div>
-      <div class="tt-pills">${pills(r)}</div><span class="tt-est">${esc(fmtEst(r.est))}</span>
+      <button class="tt-box${r.on ? " on" : ""}" aria-pressed="${r.on}" aria-label="${tc("包含", "Include")} ${esc(r.title)}" data-a="tick" data-k="${esc(r.k)}">${r.on ? ic("check") : ""}</button>
+      ${ic(r.icon)}<div class="tt-what"><b>${esc(r.title)}</b>${rowInfo(r)}</div>
+      <span class="tt-est">${esc(fmtEst(r.est))}</span>${infoBtn(r)}
       <button class="tt-ib" data-a="runone" data-k="${esc(r.k)}" aria-label="${tc("只运行", "Run only")} ${esc(r.title)}" title="${tc("只运行这一项", "Run only this")}">${ic("play")}</button></div>`;
   }
   function longRow(r) {
     const monthly = r.k === "optimise" && S.data.routines.find((x) => /^monthly$/i.test(x.name));
-    return `<div class="tt-row long" style="--c:${tok("bl")}">${ic(r.icon)}<div class="tt-what"><b>${esc(r.title)}</b><span>${esc(r.sub)}</span>
-      <div class="tt-pm">${pills(r)}<span class="tt-grow"></span><span class="tt-est">${esc(fmtEst(r.est) || tc("数小时", "hours"))}</span></div></div>
-      <div class="tt-pills">${pills(r)}</div><span class="tt-est">${esc(fmtEst(r.est) || tc("数小时", "hours"))}</span>
-      ${monthly ? `<button class="tt-btn tt-sm" data-a="tomonthly" data-k="${esc(r.k)}" data-id="${esc(monthly.id)}">${tc(`加入 ${monthly.name}`, `Add to ${monthly.name}`)}</button>` : `<button class="tt-btn tt-sm" data-a="tonight" data-k="${esc(r.k)}">${tc("加入今晚", "Add to tonight")}</button>`}</div>`;
+    return `<div class="tt-row long" style="--c:${tok("bl")}">${ic(r.icon)}<div class="tt-what"><b>${esc(r.title)}</b>${rowInfo(r)}</div>
+      <span class="tt-est">${esc(fmtEst(r.est) || tc("小时", "hours"))}</span>${infoBtn(r)}
+      ${monthly ? `<button class="tt-btn tt-sm" data-a="tomonthly" data-k="${esc(r.k)}" data-id="${esc(monthly.id)}">${tc("加入", "Add to")} ${esc(monthly.name)}</button>` : `<button class="tt-btn tt-sm" data-a="tonight" data-k="${esc(r.k)}">${tc("加入今晚", "Add to tonight")}</button>`}</div>`;
   }
   function lookRow(r) {
-    return `<div class="tt-row look" style="--c:${tok(r.c)}">${ic(r.icon)}<div class="tt-what"><b>${esc(r.title)}</b><span>${esc(r.sub)}</span>
-      <div class="tt-pm"><span class="tt-pill">${esc(r.src)}</span><span class="tt-pill${r.pc ? ` tt-${r.pc}` : ""}">${esc(whatZh(r.what))}</span></div></div>
-      <div class="tt-pills"><span class="tt-pill">${esc(r.src)}</span><span class="tt-pill${r.pc ? ` tt-${r.pc}` : ""}">${esc(whatZh(r.what))}</span></div>
+    const tags = `<span class="tt-pill">${esc(r.src)}</span><span class="tt-pill${r.pc ? ` tt-${r.pc}` : ""}">${esc(whatZh(r.what))}</span>`;
+    return `<div class="tt-row look" style="--c:${tok(r.c)}">${ic(r.icon)}<div class="tt-what"><b>${esc(r.title)}</b>${rowInfo(r, tags)}</div>${infoBtn(r)}
       <a class="tt-btn tt-sm" href="${esc(r.go)}" data-go="${esc(r.go)}">${esc(r.goLabel || tc("查看", "Review"))}${ic("arrow", "width:12px;height:12px")}</a></div>`;
   }
-  function sideHtml(now, where) {
-    const R = S.data.runner, q = live(S.queue), G = S.data.guards;
-    const running = q.find((j) => j.status === "RUNNING");
-    const lastH = S.data.history[0];
-    const stashNow = `<div class="tt-card tt-sc"><h4 style="--c:var(--sx-cy)">${ic("server")}${tc("Stash 当前状态", "Stash now")}</h4><div class="tt-kv">
-      <span>${tc("运行中", "Running")}</span><b>${running ? esc(jobName(running.description).slice(0, 40)) + (running.progress > 0 ? ` ${Math.round(running.progress * 100)}%` : "") : tc("无", "nothing")}</b>
-      <span>${tc("Stash 排队", "Queued in Stash")}</span><b>${fmtN(q.filter((j) => j.status !== "RUNNING").length)}</b>
-      <span>${tc("此处排队", "Queued here")}</span><b>${fmtN(R.wait.length)}${R.hold ? tc("（已暂停）", " (held)") : ""}</b>
-      ${lastH ? `<span>${tc("上次任务", "Last job")}</span><b>${esc(jobName(lastH.label))} · ${esc(fmtAgo(lastH.end || lastH.start, now))} · ${esc(resultZh(lastH.result))}</b>` : ""}</div>
-      ${where !== "viewer" ? `<button class="tt-link" data-tab="viewer">${tc("查看正在运行的任务", "See what is running")}</button>` : ""}</div>`;
-    const next = S.data.routines.filter((r) => r.sched.freq !== "hand" && r.on)
-      .map((r) => ({ r, at: nextRun(r.sched, now) })).filter((x) => x.at).sort((a, b) => a.at - b.at).slice(0, 3);
-    const nextCard = `<div class="tt-card tt-sc"><h4 style="--c:var(--sx-bl)">${ic("routine")}${tc("接下来的例程", "Next routines")}</h4>${schedHtml(now, true)}
-      ${next.length ? next.map(({ r, at }) => `<div class="tt-nr"><b>${esc(r.name)} · ${esc(fmtNext(at, now))}</b>${whereTag(r)}<span>${esc(r.where === "server" ? serverHeard(r.name, now) : tc("到点需要打开 Stash 标签页。", "Needs a Stash tab open then."))}</span></div>`).join("")
-        : `<div class="tt-muted">${(apNow() || {}).on ? tc("没有启用的例程：Autopilot 会跑它们的步骤。", "None on: Autopilot runs their steps.") : tc("没有定时例程。", "None on a timer.")}</div><button class="tt-link" data-tab="routines">${tc("例程", "Routines")}</button>`}</div>`;
-    const guards = `<div class="tt-card tt-sc"><h4 style="--c:var(--sx-or)">${ic("gauge")}${tc("对 Stash 温柔一点", "Go easy on Stash")}</h4><div class="tt-guards">
-      ${tog("oneHeavy", G.oneHeavy, tc("一次只跑一个重任务", "One heavy task at a time"))}
-      ${tog("holdPlay", G.holdPlay, tc("有场景播放时暂停", "Pause while a scene plays"))}
-      <div class="tt-tog on tt-num-g"><i></i>${tc("Stash 排队任务上限", "Jobs queued in Stash, at most")}<span class="tt-grow"></span>
-        <button class="tt-ib" data-a="maxq" data-d="-1" aria-label="${tc("减少", "Fewer")}">${ic("down")}</button><span class="tt-gnum">${fmtN(G.maxQueue)}</span><button class="tt-ib" data-a="maxq" data-d="1" aria-label="${tc("增加", "More")}">${ic("up")}</button></div>
-      ${tog("night", G.night, tc(`仅在 ${pad2(G.from)}:00 到 ${pad2(G.to)}:00 之间跑重任务`, `Heavy work only between ${pad2(G.from)}:00 and ${pad2(G.to)}:00`))}</div>
-      <p class="tt-note">${tc("重任务：扫描、生成、识别、优化。场景播放只在本浏览器内可见。", "Heavy: scan, generate, identify, optimise. A scene playing is seen in this browser only.")}</p></div>`;
-    return `<aside class="tt-side" aria-label="${tc("Stash 当前状态、接下来的例程、限制", "Stash now, next routines, guards")}">${stashNow}${nextCard}${guards}</aside>`;
+  // 0.9.0: the guards, Autopilot's night switch and the scheduler, out of
+  // the page into one Settings sheet (the gear by the tabs)
+  function settingsSheet() {
+    const G = S.data.guards, ap = apNow(), now = Date.now(), L = schedLine(S.sched, now, S.schedErr), armStop = S.armed === "schedstop";
+    return `<div class="tt-sheet" role="dialog" aria-modal="true" aria-label="${tc("设置", "Settings")}">
+      <div class="tt-ch">${ic("gauge", "color:var(--sx-or);width:18px;height:18px")}<b>${tc("设置", "Settings")}</b><div class="tt-grow"></div><button class="tt-x" data-a="close" aria-label="${tc("关闭", "Close")}">${ic("x")}</button><kbd>Esc</kbd></div>
+      <h3 class="tt-sth">${tc("对 Stash 轻一点", "Go easy on Stash")}</h3>
+      <div class="tt-guards">${tog("oneHeavy", G.oneHeavy, tc("同一时间只跑一个重任务", "One heavy task at a time"))}
+        ${tog("holdPlay", G.holdPlay, tc("本浏览器有场景播放时暂停", "Pause while a scene plays in this browser"))}
+        <div class="tt-numrow" role="group" aria-label="${tc("Stash 队列中最多排几项", "Jobs queued in Stash, at most")}">${tc("Stash 队列中最多排", "Jobs queued in Stash, at most")}<span class="tt-grow"></span>
+          <button class="tt-ib" data-a="maxq" data-d="-1" aria-label="${tc("减少", "Fewer")}">${ic("down")}</button><span class="tt-gnum">${fmtN(G.maxQueue)}</span><button class="tt-ib" data-a="maxq" data-d="1" aria-label="${tc("增加", "More")}">${ic("up")}</button></div>
+        ${tog("night", G.night, tc(`重活只在 ${pad2(G.from)}:00 到 ${pad2(G.to)}:00 之间`, `Heavy work only between ${pad2(G.from)}:00 and ${pad2(G.to)}:00`))}</div>
+      <p class="tt-note">${tc("重活：扫描、生成、识别、优化。", "Heavy: scan, generate, identify, optimise.")}</p>
+      <h3 class="tt-sth">Autopilot</h3>
+      <div class="tt-guards">${tog2("apauto", !!(ap && ap.autoOn === true), tc("如果我关掉它，01:00 会自动重新打开", "Back on by itself at 01:00 if I leave it off"))}</div>
+      <h3 class="tt-sth">${tc("Stash 的调度器", "Stash's scheduler")}</h3>
+      <div class="tt-sched${L.ok ? " ok" : L.wait ? "" : " bad"}">${ic(L.ok ? "check" : L.wait ? "clock" : "warn")}<span class="tt-grow">${esc(L.text)}${L.warn ? `<em>${esc(L.warn)}</em>` : ""}</span>
+        ${L.start ? `<button class="tt-btn tt-sm tt-go" data-a="schedstart">${ic("play", "width:12px;height:12px")}${tc("启动", "Start")}</button>` : ""}
+        ${L.ok ? `<button class="tt-btn tt-sm tt-dangerl${armStop ? " armed" : ""}" data-a="schedstop">${armStop ? tc("再点一次停止", "Click again to stop") : tc("停止", "Stop")}</button>` : ""}</div>
+      <button class="tt-link" data-a="keep">${tc("Stash 重启后保持运行（可选）", "Keep it running after Stash restarts (optional)")}</button>
+      <div class="tt-foot"><span class="tt-grow"></span><button class="tt-btn" data-a="close">${tc("完成", "Done")}</button></div></div>`;
   }
   const tog = (k, on, label) => `<button class="tt-tog${on ? " on" : ""}" aria-pressed="${!!on}" data-a="guard" data-k="${k}"><i></i>${esc(label)}</button>`;
   // 0.4.0: "Stash" (runs by itself, the scheduler) or "This browser"; the
@@ -2283,56 +2420,57 @@
     const w = r.sched.freq === "hand" ? ["hand", "hand", tc("手动", "By hand")] : r.where === "server" ? ["sv", "server", "Stash"] : ["br", "browser", tc("本浏览器", "This browser")];
     return `<span class="tt-where ${w[0]}">${ic(w[1])}${w[2]}</span>`;
   }
+  // 0.8.1: a routine's last run in Stash ({ result, ... } or null): a failed or missed one is said as a warning
+  const serverRun = (name) => (S.notes && S.notes.runs && S.notes.runs[shSafe(name) || "Routine"]) || null;
   function serverHeard(name, now) {
-    const run = S.notes && S.notes.runs && S.notes.runs[shSafe(name) || "Routine"];
-    if (!run) return S.notesErr ? tc("服务端部分没有响应。", "The server part did not answer.") : tc("还没有在 Stash 里运行过。", "Not run in Stash yet.");
-    if (run.result === "running") return tc(`正在 Stash 里运行，始于 ${fmtWhen(run.startedAt, now)}。`, `Running in Stash since ${fmtWhen(run.startedAt, now)}.`);
-    if (run.result === "missed") return tc(`错过 ${fmtWhen(run.endedAt || run.startedAt, now)}${run.text ? `：${run.text}` : ""}。`, `Missed ${fmtWhen(run.endedAt || run.startedAt, now)}${run.text ? `: ${run.text}` : ""}.`);
-    return tc(`上次在 Stash 里运行 ${fmtWhen(run.endedAt || run.startedAt, now)}，${run.result === "ok" ? "成功" : "失败"}${run.text ? `：${run.text}` : ""}。`, `Last run in Stash ${fmtWhen(run.endedAt || run.startedAt, now)}, ${run.result === "ok" ? "ok" : "failed"}${run.text ? `: ${run.text}` : ""}.`);
+    const run = serverRun(name);
+    if (!run) return S.notesErr ? tc("服务端部分没有响应。", "The server part did not answer.") : tc("还没有在 Stash 里跑过。", "Not run in Stash yet.");
+    if (run.result === "running") return tc(`自 ${fmtWhen(run.startedAt, now)} 起正在 Stash 里运行。`, `Running in Stash since ${fmtWhen(run.startedAt, now)}.`);
+    if (run.result === "missed") return tc(`错过了 ${fmtWhen(run.endedAt || run.startedAt, now)}${run.text ? `：${run.text}` : ""}。`, `Missed ${fmtWhen(run.endedAt || run.startedAt, now)}${run.text ? `: ${run.text}` : ""}.`);
+    return tc(`上次在 Stash 里运行于 ${fmtWhen(run.endedAt || run.startedAt, now)}，${run.result === "ok" ? "成功" : "失败"}${run.text ? `：${run.text}` : ""}。`, `Last run in Stash ${fmtWhen(run.endedAt || run.startedAt, now)}, ${run.result === "ok" ? "ok" : "failed"}${run.text ? `: ${run.text}` : ""}.`);
   }
   // The scheduler's line with Start (or Stop) and the optional keep-alive
   function schedHtml(now, compact) {
     const L = schedLine(S.sched, now, S.schedErr), armStop = S.armed === "schedstop";
-    return `<div class="tt-sched${L.ok ? " ok" : " bad"}">${ic(L.ok ? "check" : "warn")}<span class="tt-grow">${esc(L.text)}${L.warn ? `<em>${esc(L.warn)}</em>` : ""}</span>
+    return `<div class="tt-sched${L.ok ? " ok" : L.wait ? "" : " bad"}">${ic(L.ok ? "check" : L.wait ? "clock" : "warn")}<span class="tt-grow">${esc(L.text)}${L.warn ? `<em>${esc(L.warn)}</em>` : ""}</span>
       ${L.start ? `<button class="tt-btn tt-sm tt-go" data-a="schedstart">${ic("play", "width:12px;height:12px")}${tc("启动", "Start")}</button>` : ""}
       ${!compact && L.ok ? `<button class="tt-btn tt-sm tt-dangerl${armStop ? " armed" : ""}" data-a="schedstop">${armStop ? tc("再点一次停止", "Click again to stop") : tc("停止", "Stop")}</button>` : ""}
       ${!compact ? `<button class="tt-link" data-a="keep">${tc("重启后保持运行（可选）", "Keep it running after restarts (optional)")}</button>` : ""}</div>`;
   }
 
   // ── Routines ─────────────────────────────────────────────────────────────
+  // 0.9.0: one line says what routines are; the scheduler only when it keeps
+  // one from running; the cards calmer (where it runs said only when it is
+  // this browser, the steps as plain words)
   function routinesHtml(now) {
     const list = S.data.routines;
     const rec = recommend(recInput());
-    const intro = `<div class="tt-banner tt-info">${ic("info", "color:var(--sx-bl)")}<span class="tt-grow">${tc("例程可以", "Routines run")} <b style="color:var(--sx-gr-tx)">${tc("在 Stash 里", "in Stash")}</b> ${tc("自己运行，也可以打开 Stash 标签页时", "by themselves, or in")} <b style="color:var(--sx-bl-tx)">${tc("在本浏览器里", "this browser")}</b> ${tc("运行。", "while a Stash tab is open.")}</span>
-      <button class="tt-btn tt-sm" data-a="newr">${ic("plus")}${tc("新建例程", "New routine")}</button></div>${schedHtml(now, false)}${apRoutinesNote()}`;
+    const L = schedLine(S.sched, now, S.schedErr);
+    const svWait = !L.ok && S.data.routines.some((r) => r.on && r.where === "server" && r.sched.freq !== "hand");
+    const taken = apTaken(list);
+    const intro = `<div class="tt-rhead"><div class="tt-grow"><h2>${tc("你的例程", "Your routines")}</h2><p>${tc("每个例程都在你设定的时间、严格按你设定的步骤运行，并且永远排在 Autopilot 之前。", "Each runs exactly the steps you set, at its time, and always goes before Autopilot.")}</p></div>
+      <button class="tt-btn tt-go" data-a="newr">${ic("plus")}${tc("新建例程", "New routine")}</button></div>
+      ${svWait ? `<div class="tt-banner">${ic("warn")}<span class="tt-grow">${esc(L.text)}</span>${L.start ? `<button class="tt-btn tt-sm tt-go" data-a="schedstart">${ic("play", "width:12px;height:12px")}Start</button>` : ""}</div>` : ""}
+      ${taken.length ? `<div class="tt-banner tt-info">${ic("info", "color:var(--sx-bl)")}<span class="tt-grow">${tc(`Autopilot 以前关掉过 ${esc(taken.map((r) => r.name).join("、"))}。它不再这样做了：例程按自己的时间运行，Autopilot 只填补中间的空闲。`, `Autopilot turned off ${esc(taken.map((r) => r.name).join(", "))} before. It no longer does: routines run at their times and Autopilot fills the time in between.`)}</span>
+        <button class="tt-btn tt-sm tt-go" data-a="apback">${tc(`重新打开${taken.length === 1 ? "它" : "它们"}`, `Turn ${taken.length === 1 ? "it" : "them"} back on`)}</button><button class="tt-btn tt-sm" data-a="apkeepoff">${tc("保持关闭", "Keep off")}</button></div>` : ""}`;
     const armRec = S.armed === "userec";
-    const recCard = `<div class="tt-card tt-recc"><div class="tt-rech"><div class="tt-grow"><h3>${tc("为你的媒体库推荐的例程", "Recommended for your library")}</h3>
-      <p>${esc(recWhy())} ${tc("重任务放在夜里。", "Heavy work at night.")}</p></div>
-      <button class="tt-btn tt-pri${armRec ? " armed" : ""}" data-a="userec">${ic("check")}${armRec ? tc("再点一次即采用", "Click again to use them") : tc("采用推荐", "Use recommended")}</button></div>
+    const recCard = `<div class="tt-card tt-recc"><div class="tt-rech"><div class="tt-grow"><h2>${tc("适合你媒体库的推荐", "Recommended for your library")}</h2>
+      <p>${esc(recWhy())} ${tc("重活放在夜里做。", "Heavy work at night.")}</p></div>
+      <button class="tt-btn tt-pri${armRec ? " armed" : ""}" data-a="userec">${ic("check")}${armRec ? tc("再点一次以采用", "Click again to use them") : tc("采用推荐", "Use recommended")}</button></div>
       ${weekHtml(rec)}
-      <div class="tt-recl">${rec.map((r) => `<div class="tt-recr"><b>${esc(r.name)}</b>${whereTag(r)}<span class="tt-muted">${esc(schedWords(r.sched))}</span><span class="tt-chain">${r.steps.map((k, i) => `${i ? ic("arrow") : ""}<span class="tt-chip" style="--c:${tok((catOf(k) || {}).c)}">${ic((catOf(k) || {}).icon)}${esc(stepName(k))}</span>`).join("")}</span></div>`).join("")}</div>
-      <p class="tt-note">${tc("会替换同名例程；你自己的例程保留。", "Replaces routines with the same names; your own stay.")}</p></div>`;
+      <div class="tt-recl">${rec.map((r) => `<div class="tt-recr"><b>${esc(r.name)}</b><span class="tt-muted">${esc(schedWords(r.sched))}</span><span class="tt-rsteps">${esc(r.steps.map(stepName).join(" · "))}</span></div>`).join("")}</div>
+      <p class="tt-note">${tc("会替换同名的例程；你自己建的会保留。", "Replaces routines with the same names; your own stay.")}</p></div>`;
     const cards = list.length ? `<div class="tt-rgrid">${list.map((r) => routineCard(r, now)).join("")}</div>`
-      : `<div class="tt-card tt-empty"><b>${tc("还没有例程", "No routines yet")}</b><span>${tc("可以从上面的推荐开始，也可以自己创建。", "Start from the recommended ones above, or make your own.")}</span><button class="tt-btn" data-a="newr">${ic("plus")}${tc("新建例程", "New routine")}</button></div>`;
+      : `<div class="tt-card tt-empty"><b>${tc("还没有例程", "No routines yet")}</b><span>${tc("从推荐开始，或自己新建。", "Start from the recommended ones, or make your own.")}</span><button class="tt-btn" data-a="newr">${ic("plus")}${tc("新建例程", "New routine")}</button></div>`;
     // 0.2.3 (user: "I don't see the daily one"): with routines of their own the
     // suggestion folds away under them, so its Nightly is not taken for theirs
-    if (list.length) return `<div class="tt-col">${intro}<h3 class="tt-yourh">${tc("你的例程", "Your routines")}</h3>${cards}
-      <details class="tt-recfold"><summary>${tc("建议的例程", "Suggested routines")}</summary>${recCard}</details></div>`;
-    return `<div class="tt-col">${intro}${recCard}${cards}</div>`;
-  }
-  // 0.6.0: while Autopilot runs their steps, the routines it turned off say so
-  function apRoutinesNote() {
-    const ap = apNow();
-    const starters = S.data.routines.filter((r) => r.starter && !r.on && !r.edited);
-    if ((!ap || !ap.at) && starters.length) return `<div class="tt-banner">${ic("info", "color:var(--sx-bl)")}<span class="tt-grow">${tc("初始例程，全部关闭。打开其中一个、编辑或删除它，或者直接让 Autopilot 全包。", "Starter routines, all off. Turn one on, edit or delete it, or let Autopilot run everything.")}</span></div>`;
-    if (!ap || !ap.at) return "";
-    const off = S.data.routines.filter((r) => r.apOff && !r.on).map((r) => r.name);
-    return `<div class="tt-banner">${ic("bolt", "color:var(--sx-or)")}<span class="tt-grow">${tc(`Autopilot 会替你跑这些步骤${off.length ? `，所以 ${esc(off.join("、"))} 已关闭（保留着）` : ""}。打开其中一个，它也会在自己的时间运行。`,
-      `Autopilot runs these steps for you${off.length ? `, so ${esc(off.join(", "))} ${off.length === 1 ? "is" : "are"} off (kept)` : ""}. Turn one on and it runs at its time too.`)}</span></div>`;
+    if (list.length) return `<div class="tt-one">${intro}${cards}
+      <details class="tt-recfold"${S.fold.rec ? " open" : ""}><summary data-a="recfold">${tc("推荐的例程", "Suggested routines")}</summary>${recCard}</details></div>`;
+    return `<div class="tt-one">${intro}${recCard}${cards}</div>`;
   }
   function recInput() {
     const L = S.lib || {};
-    return { kits: (L.kits || []).filter((k) => k.present && !k.ext).map((k) => k.id), ext: (L.kits || []).filter((k) => k.present && k.ext && stepServer(catOf(k.ext.key), k.version)).map((k) => k.ext.key),
+    return { kits: (L.kits || []).filter((k) => k.present && !k.ext).map((k) => k.id), ext: (L.kits || []).filter((k) => k.present && k.ext && !k.ext.routineOnly && stepServer(catOf(k.ext.key), k.version)).map((k) => k.ext.key),
       sd: !!(L.sd && L.sd.on), boxes: (L.boxes || []).length, scenes: L.scenes || 0, recent: L.recent || 0 };
   }
   function recWhy() {
@@ -2356,30 +2494,32 @@
     // the rarer ones underneath, so a daily block on a first Sunday still shows
     const rank = { monthly: 0, weekly: 1, daily: 2 };
     const byRare = list.slice().sort((a, b) => (rank[a.sched.freq] || 0) - (rank[b.sched.freq] || 0));
-    return `<div class="tt-week" aria-label="${tc("一周概览", "Week at a glance")}"><span></span><div class="tt-hours">${["00", "03", "06", "09", "12", "15", "18", "21", "24"].map((h) => `<span>${h}</span>`).join("")}</div>
-      ${order.map((d) => `<span>${isZh() ? DAY_SHORT_ZH[d] : DAYS[d].slice(0, 3)}</span><div class="tt-day">${byRare.map((r) => blocks(r, d)).join("")}</div>`).join("")}</div>
-      <div class="tt-legend"><span><i style="background:var(--sx-bl)"></i>${tc("每天", "Daily")}</span><span><i style="background:var(--sx-gr)"></i>${tc("每周", "Weekly")}</span><span><i style="background:var(--sx-or)"></i>${tc("每月（当月第一个该日）", "Monthly (the first of that day)")}</span></div>`;
+    return `<div class="tt-week" aria-hidden="true"><span></span><div class="tt-hours">${["00", "03", "06", "09", "12", "15", "18", "21", "24"].map((h) => `<span>${h}</span>`).join("")}</div>
+      ${order.map((d) => `<span>${tc(DAY_SHORT_ZH[d], DAYS[d].slice(0, 3))}</span><div class="tt-day">${byRare.map((r) => blocks(r, d)).join("")}</div>`).join("")}</div>
+      <div class="tt-legend"><span><i style="background:var(--sx-bl)"></i>${tc("每天", "Daily")}</span><span><i style="background:var(--sx-gr)"></i>${tc("每周", "Weekly")}</span><span><i style="background:var(--sx-or)"></i>${tc("每月（当月第一个该星期）", "Monthly (the first of that day)")}</span></div>`;
   }
   function routineCard(r, now) {
-    const last = r.last, cur = r.cur, next = r.sched.freq === "hand" ? 0 : nextRun(r.sched, now);
-    const server = r.where === "server";
-    const lastTxt = cur ? tc(`运行中：已完成 ${cur.ok + cur.failed}/${cur.of}`, `Running: ${cur.ok + cur.failed} of ${cur.of} done`)
-      : last ? `${fmtWhen(last.at, now)} · ${tc(`${last.ok}/${last.of} 成功`, `${last.ok} of ${last.of} ok`)} · ${fmtDur(last.took)}${last.note ? ` · ${last.note}` : ""}`
-        : server ? serverHeard(r.name, now) : tc("还没运行过", "Not run yet");
-    const warn = last && last.failed;
+    const last = r.last, cur = r.cur, hand = r.sched.freq === "hand", next = hand ? 0 : nextRun(r.sched, now);
+    const server = r.where === "server", srun = !last && !cur && server ? serverRun(r.name) : null;
+    // 0.9.1: the run in Stash said as short as a run here (serverHeard's sentence pushed Run now onto a line of its own)
+    const svTxt = srun ? (srun.result === "running" ? tc("正在 Stash 里运行", "Running in Stash") : `${srun.result === "ok" ? tc("上次", "Last") : srun.result === "missed" ? tc("错过", "Missed") : tc("失败", "Failed")} ${fmtWhen(srun.endedAt || srun.startedAt, now)}${srun.text ? ` · ${String(srun.text).replace(/ steps ok$/, " ok")}` : ""}`)
+      : server ? (S.notesErr ? tc("服务端部分没有响应", "The server part did not answer") : tc("还没跑过", "Not run yet")) : tc("还没跑过", "Not run yet");
+    const lastTxt = cur ? tc(`正在运行：已完成 ${fmtN(cur.ok + cur.failed)} / ${fmtN(cur.of)}`, `Running: ${cur.ok + cur.failed} of ${cur.of} done`) : last ? tc(`上次 ${fmtWhen(last.at, now)} · ${fmtN(last.ok)} / ${fmtN(last.of)} 成功`, `Last ${fmtWhen(last.at, now)} · ${last.ok} of ${last.of} ok`) : svTxt;
+    const warn = (last && last.failed) || (srun && (srun.result === "failed" || srun.result === "missed"));
     const kitSteps = server ? r.steps.filter((k) => (catOf(k) || {}).browser) : [];
     const missedHere = S.missed.find((m) => m.id === r.id);
-    return `<article class="tt-card tt-rc${r.on || r.sched.freq === "hand" ? "" : " paused"}">
-      <div class="tt-rct"><h3>${esc(r.name)}</h3>${whereTag(r)}<span class="tt-grow"></span>
-        ${r.sched.freq !== "hand" ? `<button class="tt-tog${r.on ? " on" : ""}" aria-pressed="${r.on}" data-a="ron" data-id="${esc(r.id)}"><i></i>${r.on ? tc("开", "On") : tc("关", "Off")}</button>` : ""}
+    const est = r.steps.reduce((a, k) => a + estimate(k, S.lib, S.data.history), 0);
+    const off = !r.on && !hand;
+    return `<article class="tt-card tt-rc${off ? " paused" : ""}" aria-label="${esc(r.name)}${off ? tc("，已关闭", ", off") : ""}">
+      <div class="tt-rct"><h3>${esc(r.name)}</h3><span class="tt-grow"></span>
+        ${hand ? "" : `<button class="tt-tog${r.on ? " on" : ""}" role="switch" aria-checked="${r.on}" aria-label="${esc(r.name)}" data-a="ron" data-id="${esc(r.id)}"><i></i>${r.on ? tc("开", "On") : tc("关", "Off")}</button>`}</div>
+      <div class="tt-when">${ic("cal")}<b>${esc(schedWords(r.sched))}</b>${hand ? "" : `<span>${r.on && next ? tc(`下次 ${esc(fmtNext(next, now))}`, `next ${esc(fmtNext(next, now))}`) : tc("未启用", "off")}</span>`}<span>${tc(`约 ${esc(fmtDur(est))}`, `about ${esc(fmtDur(est))}`)}</span>${!server && !hand ? `<span class="tt-where br">${ic("browser")}${tc("在本浏览器", "in this browser")}</span>` : ""}</div>
+      <p class="tt-rsteps">${r.steps.length ? esc(r.steps.map(stepName).join(" · ")) : tc("还没有步骤", "No steps yet")}</p>
+      <div class="tt-last"><span class="${warn ? "warn" : last || cur || (srun && srun.result === "ok") ? "ok" : ""}">${ic(warn ? "warn" : cur ? "clock" : last || srun ? "check" : "info")}${esc(lastTxt)}</span><span class="tt-grow"></span>
         <button class="tt-btn tt-sm" data-a="editr" data-id="${esc(r.id)}">${tc("编辑", "Edit")}</button>
-        <button class="tt-btn tt-sm${r.sched.freq === "hand" ? " tt-go" : ""}" data-a="runr" data-id="${esc(r.id)}">${ic("play", "width:12px;height:12px")}${tc("立即运行", "Run now")}</button></div>
-      <div class="tt-when">${ic("cal")}${esc(schedWords(r.sched))}${r.idle ? tc(" · 仅当 Stash 空闲", " · only when Stash is idle") : ""}${tc(" · 约 ", " · about ")}${esc(fmtDur(r.steps.reduce((a, k) => a + estimate(k, S.lib, S.data.history), 0)))}</div>
-      <div class="tt-chain">${r.steps.map((k, i) => `${i ? ic("arrow") : ""}<span class="tt-chip" style="--c:${tok((catOf(k) || {}).c)}">${ic((catOf(k) || {}).icon)}${esc(stepName(k))}</span>`).join("") || `<span class="tt-muted">${tc("没有步骤", "No steps")}</span>`}</div>
-      <div class="tt-last"><span class="${warn ? "warn" : last || cur ? "ok" : ""}">${ic(warn ? "warn" : cur ? "clock" : "check")}${esc(lastTxt)}</span><span class="tt-grow"></span>
-        <span>${next ? tc(`下一次：${esc(fmtWhen(next, now))}`, `Next: ${esc(fmtWhen(next, now))}`) : r.sched.freq === "hand" ? tc("按“立即运行”时运行", "Runs when you press Run now") : ""}</span></div>
-      ${kitSteps.length ? `<div class="tt-banner">${ic("browser")}<span class="tt-grow">${tc(`${esc(kitSteps.map(stepName).join("、"))} 只能从浏览器运行；服务器脚本会跳过它们。`, `${esc(kitSteps.map(stepNameEn).join(", "))} run${kitSteps.length === 1 ? "s" : ""} from a browser only; the server script leaves ${kitSteps.length === 1 ? "it" : "them"} out.`)}</span></div>` : ""}
-      ${!server && r.on && r.sched.freq !== "hand" ? `<div class="tt-banner tt-quiet">${ic("browser")}<span class="tt-grow">${tc(`到 ${esc(r.sched.time)} 时需要打开一个 Stash 标签页${missedHere ? "；上次错过了" : ""}。${S.login !== false ? `有 Stash 登录时，放着的标签页在 ${Math.round(S.idleMs / 60000)} 分钟没人操作后会停止读取，好让登录到期；在 Stash 里运行则不受影响。` : ""}`, `Needs a Stash tab open at ${esc(r.sched.time)}${missedHere ? "; missed last time" : ""}.${S.login !== false ? ` With a Stash login, a tab left alone stops reading after ${Math.round(S.idleMs / 60000)} min so the login can end; in Stash it runs anyway.` : ""}`)}</span><button class="tt-btn tt-sm" data-a="toserver" data-id="${esc(r.id)}">${tc("改在 Stash 里运行", "Run it in Stash")}</button></div>` : ""}
+        <button class="tt-btn tt-sm${hand ? " tt-go" : ""}" data-a="runr" data-id="${esc(r.id)}">${ic("play", "width:12px;height:12px")}${tc("立即运行", "Run now")}</button></div>
+      ${kitSteps.length ? `<div class="tt-banner tt-quiet">${ic("browser")}<span class="tt-grow">${tc(`${esc(kitSteps.map(stepName).join("、"))} 只能在浏览器里运行；服务器脚本会跳过${kitSteps.length === 1 ? "它" : "它们"}。`, `${esc(kitSteps.map(stepName).join(", "))} run${kitSteps.length === 1 ? "s" : ""} from a browser only; the server script leaves ${kitSteps.length === 1 ? "it" : "them"} out.`)}</span></div>` : ""}
+      ${!server && r.on && !hand ? `<div class="tt-banner tt-quiet"${S.login !== false ? ` title="${tc(`登录了 Stash 时，没人操作的标签页会在 ${Math.round(S.idleMs / 60000)} 分钟后停止读取，好让登录到期；在 Stash 里它仍会照常运行。`, `With a Stash login, a tab left alone stops reading after ${Math.round(S.idleMs / 60000)} min so the login can end; in Stash it runs anyway.`)}"` : ""}>${ic("browser")}<span class="tt-grow">${tc(`需要在 ${esc(r.sched.time)} 打开一个 Stash 标签页${missedHere ? "；上次错过了" : ""}。`, `Needs a Stash tab open at ${esc(r.sched.time)}${missedHere ? "; missed last time" : ""}.`)}</span><button class="tt-btn tt-sm" data-a="toserver" data-id="${esc(r.id)}">${tc("在 Stash 里运行", "Run it in Stash")}</button></div>` : ""}
     </article>`;
   }
 
@@ -2401,38 +2541,44 @@
       runCard = `<div class="tt-card tt-busy tt-run" role="status"><div class="tt-runh"><span class="tt-spin"></span><b>${esc(title)}</b>
         ${ours && (catOf(cur.k) || {}).heavy ? `<span class="tt-pill tt-or">${tc("重", "Heavy")}</span>` : ""}<span class="tt-grow"></span>
         ${p ? `<span class="tt-est tt-big">${Math.round(p * 100)}%</span>` : ""}
-        ${ours ? `<button class="tt-btn tt-sm tt-dangerl${armStop ? " armed" : ""}" data-a="stopcur">${ic("stop", "width:12px;height:12px")}${armStop ? tc("再点一次即停止", "Click again to stop") : tc("停止", "Stop")}</button>`
-          : `<button class="tt-btn tt-sm tt-dangerl${S.armed === `stop:${j.id}` ? " armed" : ""}" data-a="stopjob" data-id="${esc(j.id)}">${ic("stop", "width:12px;height:12px")}${S.armed === `stop:${j.id}` ? tc("再点一次即停止", "Click again to stop") : tc("停止", "Stop")}</button>`}</div>
-        <div class="tt-track"><i style="width:${(p * 100).toFixed(1)}%"></i></div>
-        <div class="tt-runm">${started ? tc(`<span>开始于 <b>${esc(fmtAgo(started, now))}</b></span>`, `<span>Started <b>${esc(fmtAgo(started, now))}</b></span>`) : ours ? `<span>${tc("正在启动…", "Starting…")}</span>` : ""}
-          ${left ? tc(`<span>按当前速度还约需 <b>${esc(fmtDur(left))}</b></span>`, `<span>About <b>${esc(fmtDur(left))}</b> left at this rate</span>`) : ""}
-          ${ours ? `<span>${tc("来自", "From")} ${srcTag(cur.src)}</span>` : apJob ? `<span>${tc("来自", "From")} ${srcTag({ t: "server", name: "Autopilot" })}</span>` : `<span>${tc("由 Tasks 之外的来源启动", "Started outside Tasks")}</span>`}
+        ${ours ? `<button class="tt-btn tt-sm tt-dangerl${armStop ? " armed" : ""}" data-a="stopcur">${ic("stop", "width:12px;height:12px")}${armStop ? tc("再点一次停止", "Click again to stop") : tc("停止", "Stop")}</button>`
+          : `<button class="tt-btn tt-sm tt-dangerl${S.armed === `stop:${j.id}` ? " armed" : ""}" data-a="stopjob" data-id="${esc(j.id)}">${ic("stop", "width:12px;height:12px")}${S.armed === `stop:${j.id}` ? tc("再点一次停止", "Click again to stop") : tc("停止", "Stop")}</button>`}</div>
+        <div class="tt-track" role="progressbar" aria-label="${esc(title)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(p * 100)}"><i style="width:${(p * 100).toFixed(1)}%"></i></div>
+        <div class="tt-runm">${started ? `<span>${tc("已开始", "Started")} <b>${esc(fmtAgo(started, now))}</b></span>` : ours ? `<span>${tc("正在启动…", "Starting…")}</span>` : ""}
+          ${left ? `<span>${tc(`按当前速度约剩 <b>${esc(fmtDur(left))}</b>`, `About <b>${esc(fmtDur(left))}</b> left at this rate`)}</span>` : ""}
+          ${ours ? `<span>${tc("来自", "From")} ${srcTag(cur.src)}</span>` : apJob ? `<span>${tc("来自", "From")} ${srcTag({ t: "server", name: "Autopilot" })}</span>` : `<span>${tc("在 Tasks 之外启动", "Started outside Tasks")}</span>`}
           ${(running || {}).id ? `<span>${tc("Stash 任务", "Stash job")} <b>#${esc(running.id)}</b></span>` : ""}
           ${ours && cur.note ? `<span>${esc(cur.note)}</span>` : ""}
+          ${R.wait.length ? `<span>${tc("然后", "Then")} <b>${esc(stepName(R.wait[0].k))}</b>${R.wait.length > 1 ? tc(`，另有 ${fmtN(R.wait.length - 1)} 项`, ` and ${fmtN(R.wait.length - 1)} more`) : ""}</span>` : ""}
           ${(j.subTasks || []).length ? `<span>${esc(String(j.subTasks[0]).slice(0, 80))}</span>` : ""}</div></div>`;
-    } else runCard = `<div class="tt-card tt-empty"><b>${tc("没有任务在运行", "Nothing is running")}</b><span>${R.wait.length ? tc("下一项在等 Stash 空闲。", "The next one waits for Stash to be free.") : tc("队列为空。", "Nothing queued.")}</span></div>`;
+    } else {
+      // 0.9.0: idle, it says what comes next
+      const nr = nextRoutine(now), ap = apNow();
+      runCard = `<div class="tt-card tt-empty"><b>${tc("没有正在运行的任务", "Nothing is running")}</b><span>${R.wait.length ? tc("下一项会等 Stash 空闲。", "The next one waits for Stash to be free.") : nr ? tc(`下一个：${esc(nr.r.name)} ${esc(fmtNext(nr.at, now))}${ap && ap.on ? "，Stash 空闲后还有 Autopilot" : ""}。`, `Next: ${esc(nr.r.name)} ${esc(fmtNext(nr.at, now))}${ap && ap.on ? ", and Autopilot when Stash is free" : ""}.`) : ap && ap.on ? tc("到点后 Autopilot 会开始它的下一步。", "Autopilot starts its next step when one is due.") : tc("没有排队的任务。", "Nothing queued.")}</span></div>`;
+    }
     const firstWhy = R.wait.length ? S.why[R.wait[0].id] : "";
     const banner = firstWhy === "Held: a scene is playing" || firstWhy === "已暂停：有场景正在播放" ? `<div class="tt-banner">${ic("pause")}<span class="tt-grow">${tc("有场景正在播放，所以下一步要等。", "A scene is playing, so the next step waits.")}</span>
       <button class="tt-btn tt-sm" data-a="force" data-id="${esc(R.wait[0].id)}">${tc("仍然发送下一项", "Send the next one anyway")}</button></div>` : "";
     const G = S.data.guards, others = q.filter((j) => !(running && j.id === running.id));
-    const stashQ = `<section><div class="tt-sh" style="--c:var(--sx-cy)"><h3>${ic("server")}${tc("在 Stash 的队列里", "In Stash's queue")}</h3><span class="tt-muted">${tc("Stash 按顺序运行这些任务", "Stash runs these in order")}</span>
-      <span class="tt-shw">${tc(`${fmtN(q.length)} / 最多 ${fmtN(G.maxQueue)}`, `${fmtN(q.length)} of at most ${fmtN(G.maxQueue)}`)}</span></div>
+    const stashQ = `<section><div class="tt-sh" style="--c:var(--sx-cy)"><h2>${ic("server")}${tc("Stash 队列", "In Stash's queue")}</h2><span class="tt-muted">${tc("Stash 按顺序运行", "Stash runs these in order")}</span>
+      <span class="tt-shw">${tc(`${fmtN(q.length)} 项，最多 ${fmtN(G.maxQueue)} 项`, `${fmtN(q.length)} of at most ${fmtN(G.maxQueue)}`)}</span></div>
       <div class="tt-list">${others.length ? others.map((j, i) => { const a = S.armed === `stop:${j.id}`; return `<div class="tt-qrow" style="--c:var(--sx-cy)"><span class="tt-num">${i + 1}</span>${ic("server")}
         <div class="tt-what"><b>${esc(jobName(j.description))}</b><span>${esc(j.status === "READY" ? tc("等待中", "Waiting") : String(j.status || "").toLowerCase())}${tms(j.addTime) ? tc(` · 加入于 ${esc(fmtAgo(tms(j.addTime), now))}`, ` · added ${esc(fmtAgo(tms(j.addTime), now))}`) : ""}</span></div>
         ${R.cur && String(R.cur.job) === String(j.id) ? srcTag(R.cur.src) : `<span class="tt-src">${ic("server")}Stash</span>`}<span class="tt-est"></span>
-        <div class="tt-qacts"><button class="tt-ib re${a ? " armed" : ""}" data-a="stopjob" data-id="${esc(j.id)}" aria-label="${tc("停止", "Stop")} ${esc(j.description || "")}" title="${a ? tc("再点一次即停止", "Click again to stop") : tc("停止", "Stop")}">${ic("x")}</button></div></div>`; }).join("")
-        : `<div class="tt-none">${ic("check")}${tc("Stash 队列里没有别的任务。", "Nothing else in Stash's queue.")}</div>`}</div></section>`;
-    const waitS = `<section><div class="tt-sh" style="--c:var(--sx-bl)"><h3>${ic("clock")}${tc("在此等待", "Waiting here")}</h3><span class="tt-muted">${tc("一次只发送一项", "sent one at a time")}</span>
+        <div class="tt-qacts"><button class="tt-ib re${a ? " armed" : ""}" data-a="stopjob" data-id="${esc(j.id)}" aria-label="${tc(`停止 ${esc(j.description || "")}`, `Stop ${esc(j.description || "")}`)}" title="${a ? tc("再点一次停止", "Click again to stop") : tc("停止", "Stop")}">${ic("x")}</button></div></div>`; }).join("")
+        : `<div class="tt-none">${ic("check")}${tc("Stash 队列里没有其他任务。", "Nothing else in Stash's queue.")}</div>`}</div></section>`;
+    const waitS = `<section><div class="tt-sh" style="--c:var(--sx-bl)"><h2>${ic("clock")}${tc("在此等待", "Waiting here")}</h2><span class="tt-muted">${tc("一次只发送一项", "sent one at a time")}</span>
       <span class="tt-grow"></span>${R.wait.length || R.hold ? `<button class="tt-btn tt-sm" data-a="holdall">${ic(R.hold ? "play" : "pause", "width:12px;height:12px")}${R.hold ? tc("继续", "Go on") : tc("全部暂停", "Hold all")}</button>` : ""}</div>
-      <div class="tt-list">${R.wait.length ? R.wait.map((w, i) => { const c = catOf(w.k) || {}; const why = w.held ? tc("被你暂停了", "Held by you") : R.hold ? tc("已暂停：全部暂停", "Held: Hold all") : S.why[w.id] || (i ? tc("等上面那一项先跑", "Waits for the one above") : tc("下一项", "Next"));
+      <div class="tt-list">${R.wait.length ? R.wait.map((w, i) => { const c = catOf(w.k) || {}; const why = w.held ? tc("被你暂停", "Held by you") : R.hold ? tc("已暂停：全部暂停", "Held: Hold all") : S.why[w.id] || (i ? tc("等上面那项先完成", "Waits for the one above") : tc("下一项", "Next"));
         return `<div class="tt-qrow held" style="--c:${tok(c.c)}"><span class="tt-num">${i + 1}</span>${ic(c.icon)}
         <div class="tt-what"><b>${esc(stepName(w.k))}</b><span>${esc(why)}</span></div>${srcTag(w.src)}<span class="tt-est">${esc(fmtEst(estimate(w.k, S.lib, S.data.history)))}</span>
-        <div class="tt-qacts"><button class="tt-ib" data-a="wup" data-id="${esc(w.id)}" aria-label="${tc("上移", "Move")} ${esc(stepName(w.k))}" ${i ? "" : "disabled"}>${ic("up")}</button>
-          <button class="tt-ib" data-a="wdown" data-id="${esc(w.id)}" aria-label="${tc("下移", "Move")} ${esc(stepName(w.k))}" ${i < R.wait.length - 1 ? "" : "disabled"}>${ic("down")}</button>
+        <div class="tt-qacts"><button class="tt-ib" data-a="wup" data-id="${esc(w.id)}" aria-label="${tc(`上移 ${esc(stepName(w.k))}`, `Move ${esc(stepName(w.k))} up`)}" ${i ? "" : "disabled"}>${ic("up")}</button>
+          <button class="tt-ib" data-a="wdown" data-id="${esc(w.id)}" aria-label="${tc(`下移 ${esc(stepName(w.k))}`, `Move ${esc(stepName(w.k))} down`)}" ${i < R.wait.length - 1 ? "" : "disabled"}>${ic("down")}</button>
           <button class="tt-ib${w.held ? " on" : ""}" data-a="whold" data-id="${esc(w.id)}" aria-label="${w.held ? tc("放行", "Release") : tc("暂停", "Hold")} ${esc(stepName(w.k))}" title="${w.held ? tc("放行", "Release") : tc("暂停", "Hold")}">${ic(w.held ? "play" : "pause")}</button>
-          <button class="tt-ib re" data-a="wdel" data-id="${esc(w.id)}" aria-label="${tc("移出", "Take out")} ${esc(stepName(w.k))}" title="${tc("移出", "Take out")}">${ic("x")}</button></div></div>`; }).join("")
-        : `<div class="tt-none">${ic("check")}${tc("这里没有等待的任务。", "Nothing waiting here.")}</div>`}</div></section>`;
-    return `<div class="tt-split"><div class="tt-main">${runCard}${banner}${stashQ}${waitS}${historyHtml(now)}</div>${viewerSide(now)}</div>`;
+          <button class="tt-ib re" data-a="wdel" data-id="${esc(w.id)}" aria-label="${tc(`取出 ${esc(stepName(w.k))}`, `Take out ${esc(stepName(w.k))}`)}" title="${tc("取出", "Take out")}">${ic("x")}</button></div></div>`; }).join("")
+        : `<div class="tt-none">${ic("check")}${tc("这里没有等待中的任务。", "Nothing waiting here.")}</div>`}</div></section>`;
+    // 0.9.0: one column; an empty queue is not a section of its own
+    return `<div class="tt-one">${runCard}${banner}${others.length ? stashQ : ""}${R.wait.length || R.hold ? waitS : ""}${historyHtml(now)}${monthHtml(now)}</div>`;
   }
   // Tasks' history with the scheduler's (and the old server script's) steps
   // merged in for viewing and for the Overview's "last scan"
@@ -2444,36 +2590,25 @@
     const list = allHistory(), n = histCounts(list), rows = histFilter(list, S.hf), shown = rows.slice(0, S.hmore);
     const chip = (k, l, st) => `<button class="tt-chip${S.hf === k ? " on" : ""}" aria-pressed="${S.hf === k}" data-a="hf" data-k="${k}"${st ? ` style="${st}"` : ""}>${l} <b>${fmtN(n[k])}</b></button>`;
     const R = { ok: ["check", "ok"], failed: ["x", "fail"], stopped: ["stop", "stop"], skipped: ["stop", "stop"] };
-    return `<section><div class="tt-sh" style="--c:var(--sx-pu)"><h3>${ic("hist")}${tc("历史", "History")}</h3><span class="tt-muted">${tc(`最近 ${fmtN(HIST_MAX)} 个任务`, `the last ${fmtN(HIST_MAX)} jobs`)}</span></div>
+    return `<section><div class="tt-sh" style="--c:var(--sx-pu)"><h2>${ic("hist")}${tc("历史", "History")}</h2><span class="tt-muted">${tc(`最近 ${fmtN(HIST_MAX)} 个任务`, `the last ${fmtN(HIST_MAX)} jobs`)}</span></div>
       <div class="tt-tbar">${chip("all", tc("全部", "All"))}${chip("stash", "Stash")}${chip("kits", tc("工具包", "Toolkits"))}${chip("sd", "Suite Data")}<span class="tt-sep"></span>
         ${chip("routine", tc("来自例程", "From routines"))}${chip("you", tc("由你启动", "Started by you"))}<span class="tt-sep"></span>${chip("failed", tc("失败", "Failed"), "color:var(--sx-re-tx)")}${chip("stopped", tc("已停止", "Stopped"), "color:var(--sx-ye-tx)")}</div>
-      ${shown.length ? `<div class="tt-tablebox"><table class="tt-table"><thead><tr><th>${tc("结果", "Result")}</th><th>${tc("任务", "Job")}</th><th>${tc("来源", "From")}</th><th>${tc("开始", "Started")}</th><th>${tc("耗时", "Took")}</th><th>${tc("备注", "Note")}</th></tr></thead><tbody>
-        ${shown.map((h) => { const r = R[h.result] || R.ok; return `<tr><td><span class="tt-res ${r[1]}">${ic(r[0])}${esc(resultZh(h.result))}</span></td><td class="n">${esc(jobName(h.label))}</td><td>${srcTag(h.src)}</td>
+      ${shown.length ? `<div class="tt-tablebox" role="region" aria-label="${tc("历史", "History")}" tabindex="0"><table class="tt-table"><caption class="tt-sr">${tc("历史，最新的在前", "History, newest first")}</caption><thead><tr><th scope="col">${tc("结果", "Result")}</th><th scope="col">${tc("任务", "Job")}</th><th scope="col">${tc("来源", "From")}</th><th scope="col">${tc("开始", "Started")}</th><th scope="col">${tc("耗时", "Took")}</th><th scope="col">${tc("备注", "Note")}</th></tr></thead><tbody>
+        ${shown.map((h) => { const r = R[h.result] || R.ok; return `<tr><td><span class="tt-res ${r[1]}">${ic(r[0])}${esc(isZh() ? ({ ok: "成功", failed: "失败", stopped: "已停止", skipped: "已跳过" }[h.result] || h.result) : h.result)}</span></td><td class="n">${esc(jobName(h.label))}</td><td>${srcTag(h.src)}</td>
           <td class="t">${h.start ? esc(fmtWhen(h.start, now)) : ""}</td><td class="t">${h.end >= h.start && h.start ? esc(fmtDur(h.end - h.start)) : ""}</td><td class="tt-wrap">${esc(h.note || "")}</td></tr>`; }).join("")}</tbody></table></div>
         ${rows.length > shown.length ? `<button class="tt-link" data-a="hmore">${tc(`再显示 ${fmtN(Math.min(50, rows.length - shown.length))} 个`, `Show ${fmtN(Math.min(50, rows.length - shown.length))} more`)}</button>` : ""}`
         : `<div class="tt-none">${ic("hist")}${tc("还没有记录。任务结束后会出现在这里。", "Nothing yet. Jobs show up here when they end.")}</div>`}</section>`;
   }
-  function viewerSide(now) {
+  // 0.9.0: the last 30 days, folded under the history (was a side card with the guards, now in Settings)
+  function monthHtml(now) {
     const list = allHistory(), tp = timePerPlugin(list, now), top = tp.length ? tp[0].ms : 1;
+    if (!tp.length) return "";
     const month = list.filter((e) => e.end > now - 30 * 86400000), c = histCounts(month);
     const col = (name) => (name === "Stash" ? "bl" : name === "Suite Data" ? "gr" : "or");
-    const act = `<div class="tt-card tt-sc"><h4 style="--c:var(--sx-pu)">${ic("bars")}${tc("最近 30 天", "Last 30 days")}</h4>
-      ${tp.length ? `<div class="tt-act">${tp.map((a) => `<div class="tt-ar"><span>${esc(a.name)}</span><div class="tt-at"><i style="width:${Math.max(1, (a.ms / top) * 100).toFixed(1)}%;background:var(--sx-${col(a.name)})"></i></div><em>${esc(fmtDur(a.ms))}</em></div>`).join("")}</div>
-        <p class="tt-note">${tc(`共 ${plural(month.length, "job")}：${fmtN(month.length - c.failed - c.stopped)} 个成功，${fmtN(c.failed)} 个失败，${fmtN(c.stopped)} 个停止或跳过。`,
-          `${plural(month.length, "job")}: ${fmtN(month.length - c.failed - c.stopped)} ok, ${fmtN(c.failed)} failed, ${fmtN(c.stopped)} stopped or skipped.`)}</p>` : `<div class="tt-muted">${tc("还没有记录。", "Nothing yet.")}</div>`}</div>`;
-    const R = S.data.runner, q = live(S.queue), G = S.data.guards;
-    const heavyQ = q.find((j) => heavyJob(j.description));
-    const guards = `<div class="tt-card tt-sc"><h4 style="--c:var(--sx-or)">${ic("gauge")}${tc("当前限制", "Guards right now")}</h4><div class="tt-kv">
-      <span>${tc("一次只跑一个重任务", "One heavy task at a time")}</span><b style="color:var(--sx-${G.oneHeavy && heavyQ && R.wait.length ? "cy-tx" : "tx1b"})">${tc(G.oneHeavy ? (heavyQ && R.wait.length ? "正在拦着" : "开") : "关", G.oneHeavy ? (heavyQ && R.wait.length ? "holding" : "on") : "off")}</b>
-      <span>${tc("场景播放", "Scene playing")}</span><b style="color:var(--sx-${playing() && G.holdPlay ? "ye-tx" : "tx1b"})">${tc(playing() ? (G.holdPlay ? "例程已暂停" : "是") : "否", playing() ? (G.holdPlay ? "holding routines" : "yes") : "no")}</b>
-      <span>${tc("Stash 队列", "Stash's queue")}</span><b>${tc(`${fmtN(q.length)} / ${fmtN(G.maxQueue)}`, `${fmtN(q.length)} of ${fmtN(G.maxQueue)}`)}</b>
-      ${G.night ? `<span>${tc("重任务", "Heavy work")}</span><b>${tc(inNight(new Date(now).getHours(), G.from, G.to) ? "现在允许" : `从 ${pad2(G.from)}:00 起`, inNight(new Date(now).getHours(), G.from, G.to) ? "allowed now" : `from ${pad2(G.from)}:00`)}</b>` : ""}</div>
-      <button class="tt-link" data-tab="overview">${tc("到总览页修改", "Change on Overview")}</button></div>`;
-    // 0.6.3: routines that are off (Autopilot's, say) are not listed with a "Next"
-    const sv = S.data.routines.filter((r) => r.where === "server" && r.on);
-    const server = `<div class="tt-card tt-sc"><h4 style="--c:var(--sx-gr)">${ic("server")}${tc("在 Stash 里运行", "Run in Stash")}</h4>${schedHtml(now, true)}
-      ${sv.map((r) => `<div class="tt-nr"><b>${esc(r.name)}</b><span>${esc(serverHeard(r.name, now))}</span>${nextRun(r.sched, now) ? `<span>${tc(`下一次：${esc(fmtWhen(nextRun(r.sched, now), now))}`, `Next: ${esc(fmtWhen(nextRun(r.sched, now), now))}`)}</span>` : ""}</div>`).join("")}</div>`;
-    return `<aside class="tt-side" aria-label="${tc("活动与限制", "Activity and guards")}">${act}${guards}${server}</aside>`;
+    return `<div class="tt-folds"><div class="tt-fd${S.fold.month ? " open" : ""}"><button class="tt-fdh" style="--c:var(--sx-pu)" data-a="fold" data-k="month" aria-expanded="${!!S.fold.month}">${ic("bars")}<b>${tc("最近 30 天", "Last 30 days")}</b>
+      <span class="tt-muted">${plural(month.length, "job")} · ${tc(`${fmtN(c.failed)} 个失败`, `${fmtN(c.failed)} failed`)}</span><span class="tt-grow"></span>${ic("chev")}</button>
+      ${S.fold.month ? `<div class="tt-fdb"><div class="tt-act">${tp.map((a) => `<div class="tt-ar"><span>${esc(a.name)}</span><div class="tt-at"><i style="width:${Math.max(1, (a.ms / top) * 100).toFixed(1)}%;background:var(--sx-${col(a.name)})"></i></div><em>${esc(fmtDur(a.ms))}</em></div>`).join("")}</div>
+        <p class="tt-note">${tc(`${fmtN(month.length - c.failed - c.stopped)} 个成功，${fmtN(c.failed)} 个失败，${fmtN(c.stopped)} 个停止或跳过。`, `${fmtN(month.length - c.failed - c.stopped)} ok, ${fmtN(c.failed)} failed, ${fmtN(c.stopped)} stopped or skipped.`)}</p></div>` : ""}</div></div>`;
   }
 
   // ═══ Sheets: the routine editor and the server script ══════════════════════
@@ -2512,7 +2647,7 @@
     if (!sheetEl || !S.sheet) return;
     const keep = document.activeElement && sheetEl.contains(document.activeElement) ? document.activeElement.getAttribute("data-f") : null;
     const fk = keep ? null : focusKey(sheetEl);   // design review 2026-11-25: a button keeps the focus too
-    sheetEl.innerHTML = S.sheet.kind === "script" ? scriptSheet() : S.sheet.kind === "keep" ? keepSheet() : editSheet();
+    sheetEl.innerHTML = S.sheet.kind === "script" ? scriptSheet() : S.sheet.kind === "keep" ? keepSheet() : S.sheet.kind === "settings" ? settingsSheet() : editSheet();
     if (keep) { const el = sheetEl.querySelector(`[data-f="${keep}"]`); if (el) { el.focus(); if (el.setSelectionRange && el.value) try { el.setSelectionRange(el.value.length, el.value.length); } catch (_) {} } }
     else refocus(sheetEl, fk);
   }
@@ -2524,42 +2659,67 @@
       .concat(KIT_STEPS.filter((x) => kits.some((k) => k.id === x[1] && k.present && stepServer(catOf(`kit:${x[0]}`), k.version))).map((x) => `kit:${x[0]}`),
         kits.filter((k) => k.ext && k.present && stepServer(catOf(k.ext.key), k.version)).map((k) => k.ext.key));
     const sdOn = S.lib && S.lib.sd && S.lib.sd.on;
-    const mi = (k) => { const c = catOf(k); const note = c.locks ? tc("占用 Stash", "Locks Stash") : c.long ? tc("重任务 · 数小时", "Heavy · hours") : c.heavy ? tc("重", "Heavy") : tc("轻", "Light");
-      return `<button class="tt-mi" role="menuitem" style="--c:${tok(c.c)}" data-a="addstep" data-k="${esc(k)}">${ic(c.icon)}${esc(c.name)}<span>${esc(c.browser ? fmtEst(estimate(k, S.lib, S.data.history)) : note)}</span></button>`; };
+    const moves = ROUTINE_AP.filter((k) => { const c = catOf(k); return kits.some((x) => x.id === c.kit && x.present && stepServer(c, x.version)); });
+    // 0.8.1 (Impeccable 2026-12-02): a scan that may save says so here too, as on the Overview ("May save")
+    const mi = (k) => { const c = catOf(k); const note = c.ap ? tc("移动文件", "Moves files") : c.saves ? tc("可能保存", "May save") : c.locks ? tc("锁定 Stash", "Locks Stash") : c.long ? tc("重 · 数小时", "Heavy · hours") : c.heavy ? tc("重", "Heavy") : tc("轻", "Light");
+      return `<button class="tt-mi" style="--c:${tok(c.c)}" data-a="addstep" data-k="${esc(k)}">${ic(c.icon)}${esc(c.name)}<span${c.saves || c.ap ? ' class="tt-ye-tx"' : ""}>${esc(c.browser ? fmtEst(estimate(k, S.lib, S.data.history)) : note)}</span></button>`; };
     const armDel = S.armed === "delr";
     const s = r.sched;
-    return `<div class="tt-sheet" role="dialog" aria-modal="true" aria-label="${tc(`编辑例程 ${esc(r.name)}`, `Edit routine ${esc(r.name)}`)}">
+    return `<div class="tt-sheet" role="dialog" aria-modal="true" aria-label="${S.sheet.isNew ? tc("新建例程", "New routine") : tc(`编辑例程 ${esc(r.name)}`, `Edit routine ${esc(r.name)}`)}">
       <div class="tt-ch">${ic("routine", "color:var(--sx-bl);width:18px;height:18px")}<b>${S.sheet.isNew ? tc("新建例程", "New routine") : tc("编辑例程", "Edit routine")}</b><div class="tt-grow"></div>
-        <button class="tt-x" data-a="close" aria-label="${tc("关闭", "Close")}">${ic("x")}</button><kbd>Esc</kbd></div>
-      <div class="tt-field"><label for="tt-rname">${tc("名称", "Name")}</label><input id="tt-rname" class="tt-input" data-f="name" data-focus value="${esc(r.name)}" maxlength="40"></div>
+        <button class="tt-x" data-a="xclose" aria-label="${tc("关闭", "Close")}">${ic("x")}</button><kbd>Esc</kbd></div>
+      <div class="tt-field"><label for="tt-rname">${tc("名称", "Name")}</label><input id="tt-rname" class="tt-input" data-f="name" data-focus value="${esc(r.name)}" maxlength="40" placeholder="${tc("每晚、周末扫描…", "Nightly, Weekend scan…")}"></div>
       <div class="tt-field"><span class="tt-lbl">${tc("步骤（按顺序）", "Steps, in order")}</span>
         <div class="tt-steps">${r.steps.length ? r.steps.map((k, i) => { const c = catOf(k) || { name: k };
           const off = (c.kit && !kits.some((x) => x.id === c.kit && x.present)) || (c.ext && !kits.some((x) => x.id === c.plugin && x.present));
-          return `<div class="tt-step" style="--c:${tok(c.c)}" tabindex="0" data-step="${i}"><span class="tt-num">${i + 1}</span>${ic(c.icon)}
-            <div class="tt-what"><b>${esc(c.name)}</b><span>${esc(off ? tc("未安装或已关闭：按失败跳过", "Not installed or off here: skipped as failed") : c.only && !stepServer(c, S.kitVer[c.kit]) ? tc(`需要 ${kitName(c.kit)} ${c.min}：更新前跳过`, `Needs ${kitName(c.kit)} ${c.min}: skipped until it is updated`)
-              : r.where === "server" && c.kit && !kitServer(c.kit, S.kitVer[c.kit]) ? tc(`此版本只在自己的页面上规划扫描：更新到 ${c.min} 才能用在服务器脚本里`, `This version plans its scan on its page only: update it to ${c.min} for the server script`) : c.sub || "")}</span></div>
-            <span class="tt-pill${c.heavy || c.locks ? " tt-or" : ""}">${c.locks ? tc("占用 Stash", "Locks Stash") : c.heavy ? tc("重", "Heavy") : tc("轻", "Light")}</span><span class="tt-est">${esc(fmtEst(estimate(k, S.lib, S.data.history)))}</span>
+          // 0.9.0 (user: "very dense full of text"): what a step does is its tooltip; the row says only a problem, and no "Light" pill
+          const warn = off ? tc("未安装或在此关闭：按失败跳过", "Not installed or off here: skipped as failed") : c.only && !stepServer(c, S.kitVer[c.kit]) ? tc(`需要 ${kitName(c.kit)} ${c.min}：更新前会跳过`, `Needs ${kitName(c.kit)} ${c.min}: skipped until it is updated`)
+            : r.where === "server" && c.kit && !kitServer(c.kit, S.kitVer[c.kit]) ? tc(`此版本只在它的页面上规划扫描：要用于服务器脚本请更新到 ${c.min}`, `This version plans its scan on its page only: update it to ${c.min} for the server script`) : "";
+          return `<div class="tt-step${k === "scan" ? " tt-stepscan" : ""}" style="--c:${tok(c.c)}" tabindex="0" data-step="${i}" role="group" aria-label="${tc(`第 ${i + 1} 步：${esc(c.name)}`, `Step ${i + 1}: ${esc(c.name)}`)}"${c.sub ? ` title="${esc(c.sub)}"` : ""}><span class="tt-num">${i + 1}</span>${ic(c.icon)}
+            <div class="tt-what"><b>${esc(c.name)}</b>${warn ? `<span class="tt-stepwarn">${esc(warn)}</span>` : ""}</div>
+            ${c.ap ? `<span class="tt-pill tt-ye">${tc("移动文件", "Moves files")}</span>` : c.saves || c.heavy || c.locks ? `<span class="tt-pill${c.saves ? " tt-ye" : " tt-or"}">${c.saves ? tc("可能保存", "May save") : c.locks ? tc("锁定 Stash", "Locks Stash") : tc("重", "Heavy")}</span>` : "<span></span>"}<span class="tt-est">${esc(fmtEst(estimate(k, S.lib, S.data.history)))}</span>
             <span class="tt-qacts"><button class="tt-ib" data-a="sup" data-i="${i}" aria-label="${tc("上移", "Move up")}" ${i ? "" : "disabled"}>${ic("up")}</button><button class="tt-ib" data-a="sdown" data-i="${i}" aria-label="${tc("下移", "Move down")}" ${i < r.steps.length - 1 ? "" : "disabled"}>${ic("down")}</button>
-            <button class="tt-ib re" data-a="sdel" data-i="${i}" aria-label="${tc(`移除 ${esc(c.name)}`, `Take out ${esc(c.name)}`)}">${ic("x")}</button></span></div>`; }).join("") : `<div class="tt-none">${tc("还没有步骤：在下方添加一个。", "No steps yet: add one below.")}</div>`}</div></div>
-      <div class="tt-field"><div class="tt-addrow"><button class="tt-btn tt-sm" data-a="addmenu" aria-expanded="${!!S.sheet.menu}">${ic("plus", "width:12px;height:12px")}${tc("添加步骤", "Add a step")}</button><span class="tt-muted">${tc("仅限安全的步骤。", "Only safe steps.")}</span></div>
-        ${S.sheet.menu ? `<div class="tt-menu" role="menu"><div class="tt-two"><div><div class="tt-mh">Stash</div>${stash.map(mi).join("")}</div>
-          <div>${kitKs.length ? `<div class="tt-mh">${tc("工具包：仅扫描，只读并列出", "Toolkits: scan only, reads and lists")}</div>${kitKs.map(mi).join("")}` : ""}${sdOn ? `<div class="tt-mh">Suite Data</div>${mi("sdbackup")}` : ""}</div></div>
-          <p class="tt-mnote">${tc("保存、合并和删除仍留在它们自己的页面，你可以在那里先看到每一处改动。", "Saving, merging and deleting stay on their own pages, where you see each change first.")}</p></div>` : ""}</div>
+            <button class="tt-ib re" data-a="sdel" data-i="${i}" aria-label="${tc(`取出 ${esc(c.name)}`, `Take out ${esc(c.name)}`)}">${ic("x")}</button></span>
+            ${k === "scan" ? scanStepHtml(r) : ""}</div>`; }).join("") : `<div class="tt-none">${tc("还没有步骤：在下面添加一个。", "No steps yet: add one below.")}</div>`}</div></div>
+      <div class="tt-field"><div class="tt-addrow"><button class="tt-btn tt-sm" data-a="addmenu" aria-expanded="${!!S.sheet.menu}">${ic("plus", "width:12px;height:12px")}${tc("添加步骤", "Add a step")}</button><span class="tt-muted">${tc("只添加或读取的步骤；标记「可能保存」的会保存匹配结果。", "Steps that add or read; one marked May save can save matches.")}</span></div>
+        ${S.sheet.menu ? `<div class="tt-menu"><div class="tt-two"><div role="group" aria-label="${tc("Stash 的步骤", "Stash's steps")}"><div class="tt-mh" aria-hidden="true">Stash</div>${stash.map(mi).join("")}</div>
+          <div>${kitKs.length ? `<div role="group" aria-label="${tc("工具包的扫描", "Toolkits' scans")}"><div class="tt-mh" aria-hidden="true">${tc("工具包：扫描与列表", "Toolkits: scans and lists")}</div>${kitKs.map(mi).join("")}</div>` : ""}${sdOn ? `<div role="group" aria-label="Suite Data"><div class="tt-mh" aria-hidden="true">Suite Data</div>${mi("sdbackup")}</div>` : ""}${moves.length ? `<div role="group" aria-label="${tc("移动文件", "Moves files")}"><div class="tt-mh" aria-hidden="true">${tc("移动文件", "Moves files")}</div>${moves.map(mi).join("")}</div>` : ""}</div></div>
+          <p class="tt-mnote">${tc("保存、合并与删除仍留在各自的页面上，每处改动都能先看到。", "Saving, merging and deleting stay on their own pages, where you see each change first.")}${moves.length ? tc(" 归档准备就绪的场景会移动文件：只处理上次归档扫描中干净且标记为 Ready 的场景，每次运行最多一批，每次移动都能在 Archive Toolkit 的历史里撤销。", " Archive ready scenes moves files: only the clean Ready scenes of the last archive scan, one capped batch a run, each move with Undo on Archive Toolkit's History.") : ""}</p></div>` : ""}</div>
       <div class="tt-two"><div class="tt-field"><span class="tt-lbl">${tc("何时", "When")}</span><div class="tt-rowf">
-          <div class="tt-seg" role="group" aria-label="${tc("频率", "How often")}">${[["daily", tc("每天", "Daily")], ["weekly", tc("每周", "Weekly")], ["monthly", tc("每月", "Monthly")], ["hand", tc("手动", "By hand")]].map(([k, l]) => `<button class="${s.freq === k ? "on" : ""}" aria-pressed="${s.freq === k}" data-a="freq" data-k="${k}">${l}</button>`).join("")}</div>
-          ${s.freq !== "hand" ? `<span class="tt-rowf tt-at"><label class="tt-lbl" for="tt-rtime">${tc("于", "at")}</label><input id="tt-rtime" class="tt-input sm" data-f="time" value="${esc(s.time)}" maxlength="5" inputmode="numeric"></span>` : ""}
-          ${s.freq === "weekly" || s.freq === "monthly" ? `<select class="tt-input" data-f="dow" aria-label="${tc("日期", "Day")}">${DAYS.map((d, i) => `<option value="${i}"${+s.dow === i ? " selected" : ""}>${s.freq === "monthly" ? tc(`第一个${dayName(i)}`, `first ${d}`) : dayName(i)}</option>`).join("")}</select>` : ""}</div>
-          ${s.freq !== "hand" && !parseHM(s.time) ? `<span class="tt-bad">${tc("时间格式如 02:00", "A time like 02:00")}</span>` : ""}</div>
-        <div class="tt-field"><span class="tt-lbl">${tc("步骤失败时", "If a step fails")}</span><div class="tt-seg" role="group" aria-label="${tc("步骤失败时", "If a step fails")}" style="align-self:flex-start">
-          <button class="${r.onFail === "stop" ? "on" : ""}" data-a="onfail" data-k="stop">${tc("停止整个例程", "Stop the routine")}</button><button class="${r.onFail === "continue" ? "on" : ""}" data-a="onfail" data-k="continue">${tc("继续下一步", "Go on with the next")}</button></div></div></div>
-      <div class="tt-rowf">${[["idle", tc("仅在 Stash 空闲时", "Only when Stash is idle")], ["holdPlay", r.where === "server" ? tc("有场景播放时暂停（仅限本浏览器：Stash 看不到）", "Hold while a scene plays (this browser only: Stash cannot see it)") : tc("有场景播放时暂停", "Hold while a scene plays")]].map(([k, l]) => `<button class="tt-tog${r[k] ? " on" : ""}" aria-pressed="${!!r[k]}" data-a="rflag" data-k="${k}"><i></i>${l}</button>`).join("")}</div>
-      <div class="tt-field"><span class="tt-lbl">${tc("运行位置", "Where it runs")}</span><div class="tt-two">
-        <button class="tt-opt${r.where === "server" ? " on" : ""}" aria-pressed="${r.where === "server"}" data-a="where" data-k="server"><b><span class="tt-radio"></span>${ic("server", "color:var(--sx-gr)")}${tc("Stash（自行运行）", "Stash (runs by itself)")}</b>${tc("到点自行运行，不需要浏览器。", "Runs at its time, no browser needed.")}</button>
-        <button class="tt-opt${r.where === "browser" ? " on" : ""}" aria-pressed="${r.where === "browser"}" data-a="where" data-k="browser"><b><span class="tt-radio"></span>${ic("browser", "color:var(--sx-bl)")}${tc("本浏览器", "This browser")}</b>${tc("仅当这里开着 Stash 标签页时才运行。", "Runs only while a Stash tab is open here.")}</button></div></div>
-      ${S.sheet.err ? `<div class="tt-bad">${esc(S.sheet.err)}</div>` : ""}
-      <div class="tt-foot"><span class="tt-muted">${tc("约需", "About")} ${esc(fmtDur(est))}${S.data.history.some((e) => r.steps.includes(e.k)) ? "" : tc("（首次运行前只是估计）", " (a guess until it has run)")}${tc("。", ".")}</span><span class="tt-grow"></span>
+          <div class="tt-seg" role="group" aria-label="${tc("多久一次", "How often")}">${[["daily", tc("每天", "Daily")], ["days", tc("部分天", "Some days")], ["weekly", tc("每周", "Weekly")], ["monthly", tc("每月", "Monthly")], ["hand", tc("手动", "By hand")]].map(([k, l]) => `<button class="${s.freq === k ? "on" : ""}" aria-pressed="${s.freq === k}" data-a="freq" data-k="${k}">${l}</button>`).join("")}</div>
+          ${s.freq !== "hand" ? `<span class="tt-rowf tt-attime"><label class="tt-lbl" for="tt-rtime">${tc("时间", "at")}</label><input id="tt-rtime" class="tt-input sm" data-f="time" value="${esc(s.time)}" maxlength="5"${parseHM(s.time) ? "" : ' aria-invalid="true" aria-describedby="tt-rtime-err"'}></span>` : ""}
+          ${s.freq === "weekly" || s.freq === "monthly" ? `<select class="tt-input" data-f="dow" aria-label="${tc("星期", "Day")}">${DAYS.map((d, i) => `<option value="${i}"${+s.dow === i ? " selected" : ""}>${s.freq === "monthly" ? tc(`第一个${dayName(i)}`, `first ${d}`) : dayName(i)}</option>`).join("")}</select>` : ""}</div>
+          ${s.freq === "days" ? `<div class="tt-days" role="group" aria-label="${tc("星期几", "Days")}">${WEEK.map((d) => `<button class="${schedDays(s.days, s.dow).includes(d) ? "on" : ""}" aria-pressed="${schedDays(s.days, s.dow).includes(d)}" data-a="sday" data-k="${d}" aria-label="${dayName(d)}">${tc(DAY_SHORT_ZH[d], DAYS[d].slice(0, 3))}</button>`).join("")}</div>` : ""}
+          ${s.freq !== "hand" && !parseHM(s.time) ? `<span class="tt-bad" id="tt-rtime-err">${tc("形如 02:00 的时间", "A time like 02:00")}</span>` : ""}</div>
+        <div class="tt-field"><span class="tt-lbl">${tc("如果某步失败", "If a step fails")}</span><div class="tt-seg" role="group" aria-label="${tc("如果某步失败", "If a step fails")}" style="align-self:flex-start">
+          <button class="${r.onFail === "stop" ? "on" : ""}" aria-pressed="${r.onFail === "stop"}" data-a="onfail" data-k="stop">${tc("停止例程", "Stop the routine")}</button><button class="${r.onFail === "continue" ? "on" : ""}" aria-pressed="${r.onFail === "continue"}" data-a="onfail" data-k="continue">${tc("继续下一步", "Go on with the next")}</button></div></div></div>
+      <div class="tt-rowf">${[["idle", tc("仅在 Stash 空闲时", "Only when Stash is idle")], ["holdPlay", r.where === "server" ? tc("有场景播放时暂停（仅本浏览器：Stash 看不到）", "Pause while a scene plays (this browser only: Stash cannot see it)") : tc("有场景播放时暂停", "Pause while a scene plays")]].map(([k, l]) => `<button class="tt-tog${r[k] ? " on" : ""}" aria-pressed="${!!r[k]}" data-a="rflag" data-k="${k}"><i></i>${l}</button>`).join("")}</div>
+      <div class="tt-field"><span class="tt-lbl">${tc("在哪里运行", "Where it runs")}</span><div class="tt-rowf">
+        <div class="tt-seg" role="group" aria-label="${tc("在哪里运行", "Where it runs")}"><button class="${r.where === "server" ? "on" : ""}" aria-pressed="${r.where === "server"}" data-a="where" data-k="server">${ic("server", "width:13px;height:13px")}${tc("在 Stash 里", "In Stash")}</button><button class="${r.where === "browser" ? "on" : ""}" aria-pressed="${r.where === "browser"}" data-a="where" data-k="browser">${ic("browser", "width:13px;height:13px")}${tc("本浏览器", "This browser")}</button></div>
+        <span class="tt-muted">${r.where === "server" ? tc("到点自行运行，无需浏览器。", "Runs at its time by itself, no browser needed.") : tc("只有这里开着 Stash 标签页时才运行。", "Runs only while a Stash tab is open here.")}</span></div></div>
+      ${S.sheet.err ? `<div class="tt-bad" role="alert">${esc(S.sheet.err)}</div>` : ""}
+      <div class="tt-foot"><span class="tt-muted">${tc(`约 ${esc(fmtDur(est))}${S.data.history.some((e) => r.steps.includes(e.k)) ? "" : "（在它跑过之前只是估计）"}。`, `About ${esc(fmtDur(est))}${S.data.history.some((e) => r.steps.includes(e.k)) ? "" : " (a guess until it has run)"}.`)}</span><span class="tt-grow"></span>
         ${S.sheet.isNew ? "" : `<button class="tt-btn tt-dangerl tt-sm${armDel ? " armed" : ""}" data-a="delr">${armDel ? tc("再点一次删除", "Click again to delete") : tc("删除例程", "Delete routine")}</button>`}
-        <button class="tt-btn" data-a="close">${tc("暂不", "Not now")}</button><button class="tt-btn tt-pri" data-a="saver">${ic("check")}${tc("保存例程", "Save routine")}<kbd>Enter</kbd></button></div></div>`;
+        <button class="tt-btn" data-a="close">${tc("暂时不要", "Not now")}</button><button class="tt-btn tt-pri" data-a="saver">${ic("check")}${tc("保存例程", "Save routine")}<kbd>Enter</kbd></button></div></div>`;
+  }
+  // 0.8.0: what this routine's Scan looks at. 0.8.1 (Impeccable 2026-12-02, the user's choice): folded into the Scan
+  // step's own row (a line that opens the options there), not a section of the whole routine
+  function scanStepHtml(r) {
+    const o = r.scan && isObj(r.scan) ? r.scan : {}, folders = Array.isArray(o.folders) ? o.folders : [], some = !!o.some || folders.length > 0, libs = (S.lib && S.lib.libs) || [];
+    const open = !!S.sheet.scanOpen, draft = String(S.sheet.scanDraft || ""), err = String(S.sheet.scanErr || "");
+    const now = some && folders.length ? `${folders.length === 1 ? folders[0] : plural(folders.length, "folder")}` : some ? tc("这些文件夹：还没有", "These folders: none yet") : tc("整个媒体库", "The whole library");
+    const head = `<button class="tt-scanbtn" data-a="scanfold" aria-expanded="${open}">${ic("scan", "width:12px;height:12px")}${esc(now)}${o.newOnly ? tc(" · 只扫变化的文件夹", " · only changed folders") : ""}${ic("chev", "width:12px;height:12px")}</button>`;
+    if (!open) return `<div class="tt-stepx">${head}</div>`;
+    return `<div class="tt-stepx">${head}<div class="tt-scanf">
+      <div class="tt-rowf"><div class="tt-seg" role="group" aria-label="${tc("扫描哪里", "Where it scans")}">
+        <button class="${some ? "" : "on"}" aria-pressed="${!some}" data-a="scanwhere" data-k="all">${tc("整个媒体库", "The whole library")}</button><button class="${some ? "on" : ""}" aria-pressed="${some}" data-a="scanwhere" data-k="some">${tc("这些文件夹", "These folders")}</button></div>
+        <button class="tt-tog${o.newOnly ? " on" : ""}" aria-pressed="${!!o.newOnly}" data-a="scannew"><i></i>${tc("只扫自上次扫描以来变化的文件夹", "Only folders changed since the last scan")}</button></div>
+      ${some ? `<div class="tt-folders">${folders.map((f, i) => `<span class="tt-folder">${esc(f)}<button class="tt-ib" data-a="scandel" data-i="${i}" aria-label="${tc(`取出 ${esc(f)}`, `Take out ${esc(f)}`)}">${ic("x")}</button></span>`).join("")}</div>
+        <div class="tt-rowf"><input class="tt-input" id="tt-scanadd" data-f="scanadd" list="tt-libs" placeholder="${esc(libs[0] ? `${libs[0].replace(/\/$/, "")}/Downloads` : "/data/Downloads")}" value="${esc(draft)}" aria-label="${tc("要扫描的文件夹", "A folder to scan")}" spellcheck="false"${err ? ' aria-invalid="true" aria-describedby="tt-scanerr"' : ""} style="flex:1 1 220px;min-width:0">
+          <datalist id="tt-libs">${libs.map((l) => `<option value="${esc(l)}">`).join("")}</datalist><button class="tt-btn tt-sm" data-a="scanadd">${ic("plus", "width:12px;height:12px")}${tc("添加", "Add")}</button></div>
+        ${err ? `<span class="tt-bad" id="tt-scanerr" role="alert">${esc(err)}</span>` : ""}` : ""}
+      <span class="tt-muted">${o.newOnly ? tc("每次扫描前，Tasks Toolkit 会找出自上次以来有变化的文件夹，只把那些交给 Stash：在大媒体库上快得多。第一次会完整扫描一遍。若文件在原处被替换而所在文件夹没变，就会被漏掉，所以留一个偶尔扫整个媒体库的例程（每周或每月）。", "Before each scan, Tasks Toolkit looks for the folders that changed since the last one and gives Stash only those: much quicker on a big library. The first run scans everything once. A file replaced in place without its folder changing is missed, so keep a routine that scans everything now and then (weekly or monthly).")
+        : some ? tc("只扫这些文件夹及其中的一切。可从列表里选一个媒体库文件夹，或输入其中一个子文件夹；按 Enter 添加。", "Only these folders and everything in them. Pick a library folder from the list or type a folder inside one; Enter adds it.") : tc("Stash 会像它自己的扫描那样，遍历每个媒体库文件夹里的每个文件。", "Stash goes through every file of every library folder, as its own Scan does.")}</span></div></div>`;
   }
   function scriptSheet() {
     const r = S.data.routines.find((x) => x.id === S.sheet.id);
@@ -2635,6 +2795,7 @@
     if (f === "name") r.name = ev.target.value;
     else if (f === "time") { r.sched.time = ev.target.value.trim(); if (parseHM(r.sched.time) || !r.sched.time) renderSheet(); }
     else if (f === "dow") { r.sched.dow = +ev.target.value || 0; renderSheet(); }
+    else if (f === "scanadd") { S.sheet.scanDraft = ev.target.value; if (S.sheet.scanErr) { S.sheet.scanErr = ""; renderSheet(); } }
   }
   async function onSheetClick(ev) {
     if (ev.target === sheetEl) { tryCloseSheet(); return; }
@@ -2643,6 +2804,7 @@
     const a = t.dataset.a, sh = S.sheet;
     if (!sh) return;
     if (a === "close") { closeSheet(); return; }
+    if (sh.kind === "settings") { await sharedAct(a, t); if (S.sheet && S.sheet.kind === "settings") renderSheet(); return; }
     if (sh.kind === "script" || sh.kind === "keep") {
       if (a === "os") { sh.os = t.dataset.k; setPref("os", sh.os); renderSheet(); }
       else if (a === "script") openScript(t.dataset.id);
@@ -2657,7 +2819,15 @@
     else if (a === "addstep") { r.steps.push(t.dataset.k); sh.menu = false; }
     else if (a === "sup" || a === "sdown") { const i = +t.dataset.i, j = i + (a === "sup" ? -1 : 1); if (j >= 0 && j < r.steps.length) [r.steps[i], r.steps[j]] = [r.steps[j], r.steps[i]]; }
     else if (a === "sdel") r.steps.splice(+t.dataset.i, 1);
-    else if (a === "freq") r.sched.freq = t.dataset.k;
+    // 0.8.1: Some days starts from the weekly day when there was one, else every day (it started with Sunday alone)
+    else if (a === "freq") { const was = r.sched.freq; r.sched.freq = t.dataset.k; if (r.sched.freq === "days" && was !== "days") r.sched.days = was === "weekly" ? [+r.sched.dow || 0] : [0, 1, 2, 3, 4, 5, 6]; }
+    else if (a === "xclose") { tryCloseSheet(); return; }
+    else if (a === "scanfold") sh.scanOpen = !sh.scanOpen;
+    else if (a === "sday") { const dd = +t.dataset.k, ds = schedDays(r.sched.days, r.sched.dow); const nx = ds.includes(dd) ? ds.filter((x) => x !== dd) : ds.concat([dd]); if (nx.length) r.sched.days = schedDays(nx); }
+    else if (a === "scanwhere") { r.scan = { ...(isObj(r.scan) ? r.scan : {}), some: t.dataset.k === "some" }; if (t.dataset.k === "all") r.scan.folders = []; }
+    else if (a === "scannew") r.scan = { ...(isObj(r.scan) ? r.scan : {}), newOnly: !(isObj(r.scan) && r.scan.newOnly) };
+    else if (a === "scandel") { const fs = (isObj(r.scan) && Array.isArray(r.scan.folders) ? r.scan.folders : []).slice(); fs.splice(+t.dataset.i, 1); r.scan = { ...r.scan, folders: fs }; }
+    else if (a === "scanadd") addScanFolder();
     else if (a === "onfail") r.onFail = t.dataset.k;
     else if (a === "rflag") r[t.dataset.k] = !r[t.dataset.k];
     else if (a === "where") r.where = t.dataset.k;
@@ -2665,8 +2835,26 @@
     else if (a === "saver") { await saveRoutine(); return; }
     renderSheet();
   }
+  function addScanFolder() {
+    const sh = S.sheet, r = sh && sh.r, v = String((sh && sh.scanDraft) || "").trim();
+    if (!r || !v) return;
+    // 0.8.1: refused at the field, with the reason (it became a red chip, the reason only on hover and at Save)
+    const libs = (S.lib && S.lib.libs) || [];
+    if (libs.length && !inLibrary(v, libs)) { sh.scanErr = `${v} is not inside a library folder (${libs.slice(0, 4).join(", ")}${libs.length > 4 ? "…" : ""}).`; return; }
+    sh.scanErr = "";
+    const fs = isObj(r.scan) && Array.isArray(r.scan.folders) ? r.scan.folders : [];
+    if (!fs.includes(v)) r.scan = { ...(isObj(r.scan) ? r.scan : {}), some: true, folders: fs.concat([v]).slice(0, 20) };
+    sh.scanDraft = "";
+  }
   async function saveRoutine() {
     const sh = S.sheet, r = sh.r;
+    if (sh.scanDraft && String(sh.scanDraft).trim()) addScanFolder();
+    // 0.8.0: "These folders" with none listed, or one outside the libraries, is said before it is saved
+    if (r.steps.includes("scan") && isObj(r.scan) && r.scan.some && !(r.scan.folders || []).length) { sh.err = "Add a folder for Scan, or choose The whole library."; sh.scanOpen = true; renderSheet(); return; }
+    const libs = (S.lib && S.lib.libs) || [];
+    const out = r.steps.includes("scan") && isObj(r.scan) && libs.length ? (r.scan.folders || []).filter((f) => !inLibrary(f, libs)) : [];
+    if (out.length) { sh.err = `${out[0]} is not inside one of Stash's library folders (Settings > Library).`; sh.scanOpen = true; renderSheet(); return; }
+    if (isObj(r.scan)) { const so = scanOpts(r); if (so) r.scan = so; else delete r.scan; }
     r.name = String(r.name || "").trim();
     if (!r.name) { sh.err = tc("给它起个名字。", "Give it a name."); renderSheet(); return; }
     if (!routineSteps(r.steps).length) { sh.err = tc("至少添加一个步骤。", "Add at least one step."); renderSheet(); return; }
@@ -2694,8 +2882,10 @@
   }
   function openEditor(id) {
     const ex = id && S.data.routines.find((x) => x.id === id);
-    const base = ex ? JSON.parse(JSON.stringify(ex)) : normRoutine({ id: newId("t"), name: "", steps: [], sched: { freq: "daily", time: "02:00", dow: 0 }, where: "browser" });
-    openSheet({ kind: "edit", r: base, isNew: !ex, menu: !ex, orig: JSON.stringify(base) });
+    // 0.8.1: a new routine runs in Stash when its scheduler runs (the sturdier home), its name empty to type
+    const base = ex ? JSON.parse(JSON.stringify(ex)) : { ...normRoutine({ id: newId("t"), steps: [], sched: { freq: "daily", time: "02:00", dow: 0 }, where: S.sched && S.sched.running ? "server" : "browser" }), name: "" };
+    const phone = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 575.98px)").matches;
+    openSheet({ kind: "edit", r: base, isNew: !ex, menu: !ex && !phone, orig: JSON.stringify(base) });
   }
   function openKeep() {
     const port = location.port || (location.protocol === "https:" ? "443" : "9999");
@@ -2725,10 +2915,13 @@
   // ═══ Page events ═══════════════════════════════════════════════════════════
 
   async function onClick(ev) {
+    S.actAt = Date.now();
+    const rf = ev.target && ev.target.closest && ev.target.closest('summary[data-a="recfold"]');
+    if (rf) { S.fold.rec = !rf.parentElement.open; return; }
     const t = ev.target.closest("[data-tab],[data-a],[data-go]");
     if (!t || !pageEl.contains(t)) return;
     if (t.dataset.tab) {
-      setTab(t.dataset.tab); S.hmore = 25; render(); showTab();
+      setTab(t.dataset.tab); S.hmore = 10; render(); showTab();
       // focus stays on the tab just used after the redraw
       const nb = t.classList.contains("tt-tab") && pageEl.querySelector(`.tt-tab[data-tab="${S.tab}"]`);
       if (nb) nb.focus();
@@ -2740,18 +2933,26 @@
     }
     const a = t.dataset.a, id = t.dataset.id, k = t.dataset.k;
     const now = Date.now();
+    if (await sharedAct(a, t)) return;
     if (a === "reload") { S.dataErr = ""; loadData().then(() => render(), (e) => { S.dataErr = e.message; render(); }); }
     else if (a === "relib") loadLib(true);
     else if (a === "tick") {
       const O = overview({ ...S.lib, hist: histAll() }, now, prefs.ticks), row = O.safe.find((x) => x.k === k);
       if (row) { setPref("ticks", nextTicks(prefs.ticks, row)); render(); }
     }
-    else if (a === "schedstart") { toast(tc("正在启动调度器…", "Starting Stash's scheduler…"), "info"); loadSched(true).then((st) => { toast(st && st.running ? tc("调度器正在运行。", "Stash's scheduler runs.") : tc(`未启动：${(st && (st.error || st.stopWhy)) || S.schedErr || "没有响应"}`, `Not started: ${(st && (st.error || st.stopWhy)) || S.schedErr || "no answer"}`), st && st.running ? "done" : "error"); render(); }); }
-    else if (a === "schedstop") { if (armed("schedstop")) { try { await serverOp("scheduler_stop"); toast(tc("已请求调度器停止；下次打开 Stash 页面会重新启动它。", "Asked Stash's scheduler to stop; the next Stash page opened starts it again."), "info"); } catch (e) { toast(e.message, "error"); } await loadSched(); render(); } }
-    else if (a === "keep") openKeep();
     else if (a === "apsw") { const ap = apNow(); apSwitch(!(ap && ap.on)); }
     else if (a === "apskip") apSet({ k, skip: ((apNow() || {}).skip || []).includes(k) ? "0" : "1" });
-    else if (a === "apauto") { const ap = apNow(); apSet({ autoOn: ap && ap.autoOn === true ? "0" : "1" }); }
+    else if (a === "settings") openSheet({ kind: "settings" });
+    else if (a === "setuphide") { setPref("setupHide", true); render(); toast(tc("已隐藏准备步骤。调度器在「设置」里；例程与 Autopilot 就在本页。", "Set-up steps hidden. Settings has the scheduler; Routines and Autopilot are on this page."), "info"); }
+    else if (a === "rowinfo") { S.open[k] = !S.open[k]; render(); }
+    else if (a === "scanwhole") { setPref("scanWhole", k === "1"); render(); }
+    else if (a === "apback" || a === "apkeepoff") {
+      // 0.9.0: routines Autopilot turned off before: back on, or kept off (the mark dropped either way)
+      try {
+        await save((d) => { let n = 0; for (const r of d.routines) if (apTaken([r]).length) { if (a === "apback") r.on = true; delete r.apOff; r.edited = now; n++; } return n ? d : null; });
+        toast(a === "apback" ? tc("已重新打开：它们会重新按自己的时间运行，并且排在 Autopilot 之前。", "Back on: they run at their times again, before Autopilot.") : tc("保持关闭。", "Kept off."), "done"); render();
+      } catch (e) { toast(e.message, "error"); }
+    }
     else if (a === "dosafe") {
       const O = overview({ ...S.lib, hist: histAll() }, now, prefs.ticks);
       // what is already waiting here is not queued twice
@@ -2768,8 +2969,6 @@
       catch (e) { toast(e.message, "error"); }
     }
     else if (a === "fold") { S.fold[k] = !S.fold[k]; render(); }
-    else if (a === "guard") { try { await save((d) => { d.guards = { ...d.guards, [k]: !d.guards[k] }; return d; }); render(); } catch (e) { toast(e.message, "error"); } }
-    else if (a === "maxq") { try { await save((d) => { const v = Math.max(1, Math.min(10, (+d.guards.maxQueue || 3) + (+t.dataset.d))); if (v === d.guards.maxQueue) return null; d.guards = { ...d.guards, maxQueue: v }; return d; }); render(); } catch (e) { toast(e.message, "error"); } }
     else if (a === "runmissed") runRoutine(id, +t.dataset.due);
     else if (a === "skipmissed") skipDue(id, +t.dataset.due);
     else if (a === "newr") openEditor(null);
@@ -2793,8 +2992,21 @@
     else if (a === "wup" || a === "wdown") editWait((w) => moveItem(w, id, a === "wup" ? -1 : 1));
     else if (a === "whold") editWait((w) => w.map((x) => (x.id === id ? { ...x, held: !x.held } : x)));
     else if (a === "wdel") editWait((w) => { const n = w.filter((x) => x.id !== id); return n.length === w.length ? null : n; });
-    else if (a === "hf") { S.hf = k; S.hmore = 25; render(); }
+    else if (a === "hf") { S.hf = k; S.hmore = 10; render(); }
     else if (a === "hmore") { S.hmore += 50; render(); }
+  }
+  // 0.9.0: what the page and the Settings sheet both do (the guards, Autopilot
+  // at night, the scheduler). True when it was one of them.
+  async function sharedAct(a, t) {
+    const k = t.dataset.k;
+    if (a === "schedstart") { toast(tc("正在启动 Stash 的调度器…", "Starting Stash's scheduler…"), "info"); loadSched(true).then((st) => { toast(st && st.running ? tc("Stash 的调度器已在运行。", "Stash's scheduler runs.") : tc(`未能启动：${(st && (st.error || st.stopWhy)) || S.schedErr || "没有回应"}`, `Not started: ${(st && (st.error || st.stopWhy)) || S.schedErr || "no answer"}`), st && st.running ? "done" : "error"); render(); }); }
+    else if (a === "schedstop") { if (armed("schedstop")) { try { await serverOp("scheduler_stop"); toast(tc("已请求 Stash 的调度器停止；下次打开任意 Stash 页面时会重新启动它。", "Asked Stash's scheduler to stop; the next Stash page opened starts it again."), "info"); } catch (e) { toast(e.message, "error"); } await loadSched(); render(); } }
+    else if (a === "keep") openKeep();
+    else if (a === "apauto") { const ap = apNow(); await apSet({ autoOn: ap && ap.autoOn === true ? "0" : "1" }); }
+    else if (a === "guard") { try { await save((d) => { d.guards = { ...d.guards, [k]: !d.guards[k] }; return d; }); render(); } catch (e) { toast(e.message, "error"); } }
+    else if (a === "maxq") { try { await save((d) => { const v = Math.max(1, Math.min(10, (+d.guards.maxQueue || 3) + (+t.dataset.d))); if (v === d.guards.maxQueue) return null; d.guards = { ...d.guards, maxQueue: v }; return d; }); render(); } catch (e) { toast(e.message, "error"); } }
+    else return false;
+    return true;
   }
   // One key listener for the page and its sheets (THEME's keyboard rules):
   // an open sheet owns the keyboard; on the page 1-3 pick a tab.
@@ -2818,6 +3030,12 @@
         if (j >= 0 && j < r.steps.length) { [r.steps[i], r.steps[j]] = [r.steps[j], r.steps[i]]; renderSheet(); const el = sheetEl.querySelector(`[data-step="${j}"]`); if (el) el.focus(); }
         return;
       }
+      // 0.8.1 (Impeccable 2026-12-02): Enter in Scan's folder field adds the folder (it saved the whole routine)
+      if (S.sheet.kind === "edit" && ev.key === "Enter" && tg && tg.dataset && tg.dataset.f === "scanadd") {
+        ev.preventDefault(); ev.stopPropagation(); addScanFolder(); renderSheet();
+        const el = sheetEl && sheetEl.querySelector("#tt-scanadd"); if (el) el.focus();
+        return;
+      }
       if (S.sheet.kind === "edit" && ev.key === "Enter" && !ev.repeat && !(tg && /^(BUTTON|SELECT|A)$/.test(tg.tagName || ""))) { ev.preventDefault(); ev.stopPropagation(); saveRoutine(); return; }
       // design review 2026-11-25: Tab stays inside the open sheet (it went on
       // to Stash's page behind the veil); the key itself is still stopped below
@@ -2827,6 +3045,15 @@
       return;
     }
     if (!pageEl || typing || ev.ctrlKey || ev.metaKey || ev.altKey || ev.defaultPrevented || ev.repeat) return;
+    // 0.8.1 (Impeccable audit 2026-12-02): the tab strip as a tablist: arrows, Home and End move between the tabs
+    if (tg && tg.classList && tg.classList.contains("tt-tab") && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(ev.key)) {
+      ev.preventDefault();
+      const i = TAB_KEYS.indexOf(S.tab), n = TAB_KEYS.length;
+      const j = ev.key === "Home" ? 0 : ev.key === "End" ? n - 1 : (i + (ev.key === "ArrowLeft" ? -1 : 1) + n) % n;
+      setTab(TAB_KEYS[j]); render(); showTab();
+      const el = pageEl.querySelector(`#tt-tab-${TAB_KEYS[j]}`); if (el) el.focus();
+      return;
+    }
     const tab = TABS.find((x) => x[4] === ev.key);
     if (tab) { ev.preventDefault(); setTab(tab[0]); render(); showTab(); }
   }
@@ -3012,12 +3239,27 @@
   for (const t of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "scroll", "focus"]) window.addEventListener(t, noteActive, { capture: true, passive: true });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState !== "hidden") noteActive(); });
   let navQueued = false;
-  new MutationObserver(() => {
+  const queueNav = () => {
     if (navQueued) return;
     navQueued = true;
     // a timer, not requestAnimationFrame: rAF never fires in a hidden tab
     setTimeout(() => { navQueued = false; renderNav(); }, 120);
-  }).observe(document.body, { childList: true, subtree: true });
+  };
+  // 0.8.1 (Impeccable audit 2026-12-02): the observer watched every change anywhere in Stash (grids, players, other
+  // plugins) to keep the nav item; now Stash's nav bar only, found again when Stash draws a new one, and until it
+  // is there the body's direct children (the app mounting)
+  let navEl = null, navObs = null;
+  function watchNav() {
+    const n = document.querySelector(".top-nav");
+    if (n && n === navEl) return;
+    if (navObs) navObs.disconnect();
+    navEl = n;
+    navObs = new MutationObserver(() => { queueNav(); if (!navEl || !navEl.isConnected) watchNav(); });
+    if (n) { navObs.observe(n, { childList: true, subtree: true }); queueNav(); }
+    else navObs.observe(document.getElementById("root") || document.body, { childList: true, subtree: true });
+  }
+  watchNav();
+  setInterval(watchNav, 3000);
   // every 3 s; the work inside is spaced by what is running (tick())
   setInterval(tick, 3000);
   setTimeout(tick, 1500);
@@ -3283,7 +3525,7 @@
   // timeout. A copy with a higher RT_VER replaces an older one. Nothing here writes
   // data, and nothing here can start a device. o: { id: the plugin's id }.
   function suiteRuntime(o) {
-    const RT_VER = 1;
+    const RT_VER = 2;
     const W = typeof window !== "undefined" ? window : null;
     const have = W && W.StashSuite;
     let R = have;
@@ -3334,44 +3576,90 @@
         const fs = D && D.fullscreenElement;
         return fs && fs.tagName !== "VIDEO" ? fs : D && D.body;
       }
-      // ── the toast
+      // ── the toast. RT_VER 2 (2026-12-03, the user: "not dismissable", and
+      // Funscript Toolkit's sat on the player's seek bar and blocked seeking):
+      // a pill at the top centre under Stash's menu bar, away from every
+      // player's controls; a dot in the kind's colour, the action as a quiet
+      // button, a close button on every toast; the timer stops while the
+      // pointer or focus is on it.
       const LIFE = { info: 3000, done: 3000, warn: 8000, error: 8000 };
-      const CSS = "#sx-toasts { position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 2147483000; display: flex;" +
-        " flex-direction: column; align-items: center; gap: 8px; pointer-events: none; max-width: calc(100vw - 24px); }" +
-        " #sx-toasts .sx-toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; max-width: min(420px, calc(100vw - 24px));" +
-        " padding: 9px 14px; color: var(--sx-tx, #CECDC3); font: 13.5px/1.4 system-ui, sans-serif; text-align: left; box-sizing: border-box;" +
-        " background: linear-gradient(180deg, var(--sx-raise, #343331) 0, var(--sx-ui, #282726) 64px); border: 1px solid var(--sx-line, #403E3C);" +
-        " border-top-color: var(--sx-edge, #575653); border-left: 3px solid var(--tk, var(--sx-bl, #4385BE)); border-radius: 12px;" +
-        " box-shadow: 0 1px 0 rgba(0,0,0,.5), 0 20px 50px -12px rgba(0,0,0,.6); }" +
+      const CSS = "#sx-toasts { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 2147483000; display: flex;" +
+        " flex-direction: column; align-items: center; gap: 6px; pointer-events: none; width: max-content; max-width: calc(100vw - 16px); }" +
+        " #sx-toasts .sx-toast { pointer-events: auto; display: flex; align-items: center; gap: 8px; max-width: min(520px, calc(100vw - 16px));" +
+        " min-height: 34px; padding: 4px 4px 4px 12px; color: var(--sx-tx, #CECDC3); font: 13px/1.4 system-ui, sans-serif; text-align: left;" +
+        " box-sizing: border-box; background: var(--sx-raise, #343331); border: 1px solid var(--sx-line, #403E3C); border-top-color: var(--sx-edge, #575653);" +
+        " border-radius: 18px; box-shadow: 0 1px 0 rgba(0,0,0,.45), 0 10px 28px -10px rgba(0,0,0,.6); animation: sx-toast-in .16s ease-out; }" +
+        " #sx-toasts .sx-toast::before { content: \"\"; flex: none; width: 8px; height: 8px; border-radius: 8px; background: var(--tk, var(--sx-bl, #4385BE)); }" +
         " #sx-toasts .sx-toast[data-kind=done] { --tk: var(--sx-gr, #879A39); } #sx-toasts .sx-toast[data-kind=warn] { --tk: var(--sx-ye, #D0A215); }" +
         " #sx-toasts .sx-toast[data-kind=error] { --tk: var(--sx-re, #D14D41); }" +
-        " #sx-toasts .sx-toast button { flex: none; font: inherit; font-size: 13px; padding: 0; border: 0; background: none; cursor: pointer;" +
-        " color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); text-decoration: underline; }" +
-        " @media (max-width: 575.98px) { #sx-toasts { bottom: 84px; } }";
+        " #sx-toasts .sx-toast > span { min-width: 0; padding: 3px 0; overflow-wrap: anywhere; }" +
+        " #sx-toasts .sx-toast button { flex: none; font: inherit; margin: 0; border: 0; background: none; cursor: pointer; border-radius: 13px; }" +
+        " #sx-toasts .sx-toast .sx-act { padding: 3px 9px; font-size: 12.5px; font-weight: 600; color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); }" +
+        " #sx-toasts .sx-toast .sx-act:hover, #sx-toasts .sx-toast .sx-act:focus-visible { background: rgba(67,133,190,.16); }" +
+        " #sx-toasts .sx-toast .sx-x { position: relative; width: 26px; height: 26px; padding: 0; color: var(--sx-tx2, #878580); }" +
+        " #sx-toasts .sx-toast .sx-x::before, #sx-toasts .sx-toast .sx-x::after { content: \"\"; position: absolute; left: 8px; right: 8px; top: 12.25px;" +
+        " height: 1.5px; border-radius: 1px; background: currentColor; transform: rotate(45deg); }" +
+        " #sx-toasts .sx-toast .sx-x::after { transform: rotate(-45deg); }" +
+        " #sx-toasts .sx-toast .sx-x:hover, #sx-toasts .sx-toast .sx-x:focus-visible { color: var(--sx-tx, #CECDC3); background: rgba(255,255,255,.08); }" +
+        " #sx-toasts button:focus-visible { outline: 2px solid var(--sx-bl, #4385BE); outline-offset: 1px; }" +
+        " @keyframes sx-toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }" +
+        " @media (prefers-reduced-motion: reduce) { #sx-toasts .sx-toast { animation: none; } }" +
+        " @media (max-width: 575.98px) { #sx-toasts .sx-toast .sx-x { width: 32px; height: 32px; } #sx-toasts .sx-toast .sx-x::before," +
+        " #sx-toasts .sx-toast .sx-x::after { left: 10px; right: 10px; top: 15.25px; } }";
       let host = null;
       const named = new Map();
+      // Under Stash's menu bar when it is at the top (it sits at the bottom
+      // on some phone layouts); 12 px down in fullscreen. Pure, tested.
+      function toastTop(nav, fs) {
+        if (fs || !nav || !(nav.height > 0)) return 12;
+        return nav.top < 24 && nav.bottom < 200 ? Math.round(nav.bottom + 10) : 12;
+      }
       function ensureHost() {
         if (!D || typeof D.createElement !== "function" || !D.body) return null;
         if (!host) {
-          host = D.createElement("div");
+          // an older runtime's stack and style may be on the page already: take them over
+          host = (D.getElementById && D.getElementById("sx-toasts")) || D.createElement("div");
           host.id = "sx-toasts";
-          if (!D.getElementById || !D.getElementById("sx-toasts-css")) {
-            const st = D.createElement("style");
+          let st = D.getElementById && D.getElementById("sx-toasts-css");
+          if (!st) {
+            st = D.createElement("style");
             st.id = "sx-toasts-css";
-            st.textContent = CSS;
             (D.head || D.body).appendChild(st);
           }
-          try { D.addEventListener("fullscreenchange", () => { const p = uiHost(); if (host && p && host.parentNode !== p) p.appendChild(host); }); } catch (_) {}
+          if (st.getAttribute && st.getAttribute("data-v") !== String(RT_VER)) { st.textContent = CSS; st.setAttribute("data-v", String(RT_VER)); }
+          try { D.addEventListener("fullscreenchange", () => { const p = uiHost(); if (host && p && host.parentNode !== p) p.appendChild(host); place(); }); } catch (_) {}
         }
         const p = uiHost();
         if (p && host.parentNode !== p) p.appendChild(host);
+        place();
         return host;
+      }
+      function place() {
+        if (!host || !host.style) return;
+        let nav = null;
+        try { const n = D.querySelector && D.querySelector(".top-nav, nav.navbar"); nav = n && n.getBoundingClientRect ? n.getBoundingClientRect() : null; } catch (_) {}
+        host.style.top = `${toastTop(nav, host.parentNode !== D.body)}px`;
+        host.style.bottom = "";
       }
       function closeToast(el) {
         if (!el) return;
         clearTimeout(el.__sxT);
         if (el.parentNode) el.parentNode.removeChild(el);
         for (const [k, v] of named) if (v === el) named.delete(k);
+      }
+      // the timer: stopped while the pointer or focus is on the toast, the rest after
+      function arm(el, ms) {
+        clearTimeout(el.__sxT);
+        el.__sxLeft = ms;
+        el.__sxEnd = Date.now() + ms;
+        el.__sxT = ms > 0 && !el.__sxHold ? later(() => closeToast(el), ms) : null;
+      }
+      function hold(el, on) {
+        if (on === !!el.__sxHold) return;
+        el.__sxHold = on;
+        if (!(el.__sxLeft > 0)) return;
+        if (on) { clearTimeout(el.__sxT); el.__sxLeft = Math.max(800, el.__sxEnd - Date.now()); }
+        else arm(el, Math.max(1500, el.__sxLeft));
       }
       function toast(text, kind, opts) {
         const k = LIFE[kind] ? kind : "info", op = opts || {};
@@ -3384,6 +3672,10 @@
           el.className = "sx-toast";
           h.appendChild(el);
           if (key) named.set(key, el);
+          el.addEventListener("mouseenter", () => hold(el, true));
+          el.addEventListener("mouseleave", () => hold(el, false));
+          el.addEventListener("focusin", () => hold(el, true));
+          el.addEventListener("focusout", () => hold(el, false));
         }
         // three at most: the oldest goes
         while (h.children && h.children.length > 3) closeToast(h.firstChild);
@@ -3398,13 +3690,19 @@
         if (act) {
           const b = D.createElement("button");
           b.type = "button";
+          b.className = "sx-act";
           b.textContent = String(act.label);
           b.addEventListener("click", (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); closeToast(el); try { act.fn(); } catch (_) {} });
           el.appendChild(b);
         }
-        const ms = typeof op.ms === "number" ? op.ms : act ? 8000 : LIFE[k];
-        clearTimeout(el.__sxT);
-        if (ms > 0) el.__sxT = later(() => closeToast(el), ms);
+        const x = D.createElement("button");
+        x.type = "button";
+        x.className = "sx-x";
+        x.setAttribute("aria-label", tc("关闭", "Close"));
+        x.setAttribute("title", tc("关闭", "Close"));
+        x.addEventListener("click", (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); closeToast(el); });
+        el.appendChild(x);
+        arm(el, typeof op.ms === "number" ? op.ms : act ? 8000 : LIFE[k]);
         return { close: () => closeToast(el), el };
       }
       // ── the keyboard owner
@@ -3501,7 +3799,7 @@
         set.add(fn);
         return () => { set.delete(fn); };
       }
-      return { ver: RT_VER, toast, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost };
+      return { ver: RT_VER, toast, toastTop, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost };
     }
   }
 
@@ -3835,7 +4133,7 @@
 .tt h1, .tt h2, .tt h3, .tt h4, .tt p { margin: 0; }
 .tt a { text-decoration: none; }
 .tt-ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-.tt kbd { font: 600 11.5px/1 ui-monospace, Consolas, monospace; color: var(--sx-tx2); background: var(--sx-bg2); border: 1px solid var(--sx-ui3); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; margin-left: 2px; box-shadow: none; }
+.tt kbd { font: 600 11.5px/1 ui-monospace, Consolas, monospace; color: var(--sx-tx2); background: var(--sx-bg2); border: 1px solid var(--sx-ui3); border-bottom-width: 2px; border-radius: 6px; padding: 2px 5px; margin-left: 2px; box-shadow: none; }
 .tt-grow { flex: 1; min-width: 0; }
 .tt-sep { width: 1px; height: 20px; background: var(--sx-ui2); margin: 0 6px; }
 .tt-muted { color: var(--sx-tx2); font-size: 12px; }
@@ -3845,7 +4143,26 @@
 .tt-none .tt-ic { color: var(--sx-gr); }
 .tt-col { display: flex; flex-direction: column; gap: 16px; }
 .tt-rowf { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tt-rowf.tt-at { flex-wrap: nowrap; gap: 6px; }
+.tt-rowf.tt-attime { flex-wrap: nowrap; gap: 6px; }
+/* 0.8.0: the time box was .tt-at, also the progress bar's class (8 px tall): the time sat squashed */
+.tt-folders { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.tt-folder { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 8px; background: var(--sx-ui); border: 1px solid var(--sx-ui2); font-size: 12.5px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.tt-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.tt-ye-tx { color: var(--sx-ye-tx) !important; }
+.tt-numrow { display: flex; align-items: center; gap: 7px; padding: 4px 10px; font-size: 13px; color: var(--sx-tx1b); background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-radius: 8px; }
+.tt-numrow .tt-ib { padding: 2px; }
+/* the Scan step's options, under its row */
+.tt-step.tt-stepscan { grid-template-rows: auto auto; }
+.tt-stepx { grid-column: 3 / -1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.tt-scanbtn { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 8px; border-radius: 8px; border: 1px solid var(--sx-ui2); background: var(--sx-ui); color: var(--sx-tx1b); font-size: 12.5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tt-scanbtn:hover { color: var(--sx-hi); border-color: var(--sx-ui3); }
+.tt-scanbtn[aria-expanded="true"] .tt-ic:last-child { transform: rotate(180deg); }
+.tt-scanf { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 8px; background: var(--sx-ui); border: 1px solid var(--sx-ui2); }
+/* Some days: several can be picked, so chips, not a segmented control */
+.tt-days { display: flex; flex-wrap: wrap; gap: 6px; }
+.tt-days button { min-width: 44px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--sx-ui2); background: var(--sx-bg2); color: var(--sx-tx1b); font-size: 12.5px; cursor: pointer; }
+.tt-days button.on { color: var(--sx-hi); background: color-mix(in srgb, var(--sx-cy) 22%, var(--sx-ui2)); border-color: color-mix(in srgb, var(--sx-cy) 50%, transparent); }
+.tt-folder .tt-ib { width: 20px; height: 20px; }
 
 /* header and tabs */
 .tt-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -3961,16 +4278,18 @@
 
 /* sections and rows */
 .tt-sh { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; flex-wrap: wrap; }
-.tt-sh h3 { font-size: 15px; font-weight: 500; color: var(--sx-hi); display: inline-flex; align-items: center; gap: 8px; }
-.tt-sh h3 .tt-ic { color: var(--c); }
+.tt-sh h2, .tt-sh h3 { margin: 0; font-size: 15px; font-weight: 500; color: var(--sx-hi); display: inline-flex; align-items: center; gap: 8px; }
+.tt-sh h2 .tt-ic, .tt-sh h3 .tt-ic { color: var(--c); }
 .tt-shw { margin-left: auto; font-size: 12.5px; color: var(--sx-tx2); }
 .tt-list { display: flex; flex-direction: column; gap: 4px; }
-.tt-row { display: grid; grid-template-columns: 20px 18px minmax(0, 1fr) auto 76px auto; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; background: var(--sx-bg2);
+.tt-row { display: grid; grid-template-columns: 20px 18px minmax(0, 1fr) auto 28px 28px; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; background: var(--sx-bg2);
   border: 1px solid transparent; font-size: 13px; }
-.tt-row.off { opacity: .55; }
+/* 0.8.1: an unticked row keeps readable text (opacity took it to 2.25:1); only its icon and pills step back */
+.tt-row.off > .tt-ic, .tt-row.off .tt-pill { opacity: .5; }
+.tt-row.off .tt-what b { color: var(--sx-tx1b); font-weight: 500; }
 .tt-row > .tt-ic { color: var(--c, var(--sx-tx1b)); }
-.tt-row.look { grid-template-columns: 18px minmax(0, 1fr) auto auto; }
-.tt-row.long { grid-template-columns: 18px minmax(0, 1fr) auto 76px auto; }
+.tt-row.look { grid-template-columns: 18px minmax(0, 1fr) 28px auto; }
+.tt-row.long { grid-template-columns: 18px minmax(0, 1fr) auto 28px auto; }
 .tt-what { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .tt-what b { color: var(--sx-hi); font-weight: 600; font-size: 13.5px; }
 .tt-what > span { color: var(--sx-tx2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3987,6 +4306,9 @@
 .tt-done { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--sx-tx2); padding: 4px 2px; }
 .tt-done .tt-ic { color: var(--sx-gr); width: 14px; height: 14px; }
 .tt-done b { color: var(--sx-tx1b); font-weight: 500; }
+.tt-done ul { display: contents; list-style: none; }
+.tt-done li { display: inline; }
+.tt-done li + li::before { content: "·"; margin-right: 8px; color: var(--sx-tx2); }
 
 /* side cards */
 .tt-sc { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
@@ -4016,7 +4338,7 @@
 /* routines */
 .tt-recc { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; border-top-color: var(--sx-bl); }
 .tt-rech { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
-.tt-rech h3 { font-size: 15px; font-weight: 600; color: var(--sx-hi); }
+.tt-rech h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--sx-hi); }
 .tt-rech p { margin: 3px 0 0; font-size: 13px; color: var(--sx-tx2); max-width: 680px; }
 .tt-recc .tt-btn.tt-pri { --acc: var(--sx-bl); }
 .tt-recl { display: flex; flex-direction: column; gap: 6px; }
@@ -4029,9 +4351,11 @@
 .tt-hours { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--sx-tx2); font-variant-numeric: tabular-nums; }
 .tt-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--sx-tx2); align-items: center; }
 .tt-legend i { display: inline-block; width: 12px; height: 9px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
-.tt-rgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 12px; }
+.tt-rgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; }
 .tt-rc { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
-.tt-rc.paused { opacity: .7; }
+/* 0.8.1: an Off routine: its chain steps back, its text stays readable (opacity .7 took it under 4.5:1) */
+.tt-rc.paused .tt-chain { opacity: .6; }
+.tt-rc.paused .tt-rct h3 { color: var(--sx-tx1b); }
 .tt-rct { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tt-rct h3 { font-size: 15px; font-weight: 600; color: var(--sx-hi); }
 .tt-when { font-size: 12.5px; color: var(--sx-tx1b); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -4048,7 +4372,7 @@
 /* sheets */
 .tt.tt-veil { position: fixed; inset: 0; z-index: 1050; max-width: none; margin: 0; padding: 40px 12px; border: 0; border-radius: 0; box-shadow: none;
   background: color-mix(in srgb, var(--sx-bg) 66%, transparent); display: flex; justify-content: center; align-items: flex-start; overflow-y: auto; }
-.tt-sheet { width: 700px; max-width: 100%; padding: 16px; border-radius: 14px; display: flex; flex-direction: column; gap: 14px;
+.tt-sheet { width: 700px; max-width: 100%; padding: 16px; border-radius: 12px; display: flex; flex-direction: column; gap: 14px;
   box-shadow: 0 1px 0 rgba(0,0,0,calc(.7*var(--sx-k))), 0 20px 50px -12px rgba(0,0,0,calc(.75*var(--sx-k))); }
 .tt-sheet.tt-wide { width: 780px; }
 .tt-ch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -4086,6 +4410,8 @@
 .tt-radio { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--sx-tx2); flex: none; display: inline-block; }
 .tt-opt.on .tt-radio { border-color: var(--sx-cy); box-shadow: inset 0 0 0 3px var(--sx-ui), inset 0 0 0 7px var(--sx-cy); }
 .tt-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--sx-ui2); }
+/* 0.8.1: Save stays in view on a long sheet (a phone's sheet was 1,500 px with Save at the bottom) */
+.tt-sheet > .tt-foot { position: sticky; bottom: -16px; margin: 0 -16px -16px; padding: 12px 16px; background: var(--sx-ui); border-radius: 0 0 12px 12px; z-index: 1; }
 
 /* task viewer */
 .tt-run { padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
@@ -4175,10 +4501,11 @@
 @media (prefers-reduced-motion: reduce) { .tt-apsw[data-k="run"] i::after { animation: none; } }
 .tt-navm .tt-apsw { margin: 6px auto 0; }
 /* the card on the Overview */
-.tt-ap { padding: 12px 14px; border-left: 3px solid var(--sx-ui3); }
-.tt-ap[data-k="on"] { border-left-color: var(--sx-gr); }
-.tt-ap[data-k="run"] { border-left-color: var(--sx-cy); }
-.tt-ap[data-k="nosched"] { border-left-color: var(--sx-ye); }
+/* 0.8.1: the state in the card's top edge, as .tt-busy and .tt-recc (a side stripe is the toast's alone) */
+.tt-ap { padding: 12px 14px; }
+.tt-ap[data-k="on"] { border-top-color: var(--sx-gr); }
+.tt-ap[data-k="run"] { border-top-color: var(--sx-cy); }
+.tt-ap[data-k="nosched"] { border-top-color: var(--sx-ye); }
 .tt-aph { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .tt-apbig { font-weight: 600; padding: 6px 12px; }
 .tt-apbig .tt-ic { color: var(--sx-or); }
@@ -4190,7 +4517,8 @@
 .tt-apr > .tt-ic { color: var(--c); flex: none; }
 .tt-apr > b { flex: none; font-weight: 600; color: var(--sx-hi); white-space: nowrap; }
 .tt-apr > .tt-muted { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
-.tt-apr.off { opacity: .55; }
+.tt-apr.off > .tt-ic, .tt-apr.off .tt-pill { opacity: .5; }
+.tt-apr.off b { color: var(--sx-tx1b); font-weight: 500; }
 .tt-apr.cur { border-color: color-mix(in srgb, var(--sx-cy) 60%, transparent); background: color-mix(in srgb, var(--sx-cy) 8%, var(--sx-bg2)); }
 .tt-apr .tt-apt { display: flex; gap: 10px; flex: none; margin-left: auto; }
 .tt-apr .tt-apw, .tt-apr .tt-apn { font-size: 12px; color: var(--sx-tx2); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -4205,6 +4533,88 @@
 }
 
 
+/* 0.9.0: the calmer page (user: "very dense full of text ... hard to use and
+   intimidating"): one column, a sentence for now, Routines and Autopilot side
+   by side, the rest folded */
+.tt-one { width: 100%; max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+.tt-one > section > .tt-sh h2 { font-size: 15px; font-weight: 650; }
+.tt-gear { display: inline-flex; align-items: center; gap: 6px; }
+.tt-now { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 18px 20px; }
+.tt-now > .tt-grow { flex: 1 1 200px; }
+.tt-nowic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; flex: none; color: var(--sx-cy);
+  background: color-mix(in srgb, var(--sx-cy) 15%, var(--sx-bg2)); border: 1px solid color-mix(in srgb, var(--sx-cy) 32%, transparent); }
+.tt-nowic .tt-ic { width: 20px; height: 20px; }
+.tt-now.done .tt-nowic { color: var(--sx-gr); background: color-mix(in srgb, var(--sx-gr) 15%, var(--sx-bg2)); border-color: color-mix(in srgb, var(--sx-gr) 32%, transparent); }
+.tt-now h2 { font-size: 18px; font-weight: 650; color: var(--sx-hi); letter-spacing: -0.01em; }
+.tt-now h2 em { font-style: normal; color: var(--sx-cy-tx); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tt-now p { margin-top: 3px; color: var(--sx-tx1b); font-size: 13px; }
+.tt-now .tt-track { margin-top: 10px; }
+.tt-setup { padding: 14px 16px; border-color: color-mix(in srgb, var(--sx-bl) 40%, var(--sx-line)); }
+.tt-setuph { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.tt-setuph h2 { font-size: 15px; font-weight: 650; color: var(--sx-hi); white-space: nowrap; }
+.tt-setup ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.tt-setup li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 10px 12px; border-radius: 10px; background: var(--sx-bg2); }
+.tt-setup li > .tt-grow { display: flex; flex-direction: column; gap: 2px; }
+.tt-setup li b { color: var(--sx-hi); font-weight: 600; font-size: 13.5px; }
+.tt-setup li > .tt-grow > span { color: var(--sx-tx2); font-size: 12.5px; }
+.tt-setup li.done b { color: var(--sx-tx1b); font-weight: 500; }
+.tt-stepn { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
+  color: var(--sx-bl-tx); border: 1px solid color-mix(in srgb, var(--sx-bl) 50%, transparent); }
+.tt-setup li.done .tt-stepn { color: var(--sx-paper); background: var(--sx-gr); border-color: var(--sx-gr); }
+.tt-stepn .tt-ic { width: 13px; height: 13px; stroke-width: 2.2; }
+.tt-setupa { display: flex; gap: 6px; flex-wrap: wrap; }
+.tt-lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.tt-lane { padding: 14px 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 9px; }
+.tt-laneh { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; }
+.tt-laneh > .tt-ic { color: var(--c); width: 18px; height: 18px; }
+.tt-laneh h2 { font-size: 15px; font-weight: 650; color: var(--sx-hi); }
+.tt-lane .tt-tog.on i { background: var(--c); }
+.tt-lanetag { font-size: 12px; color: var(--sx-tx2); }
+.tt-lanetag.on { color: var(--sx-bl-tx); }
+.tt-lanep { color: var(--sx-tx1b); font-size: 13px; }
+.tt-lanenow { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 9px; background: var(--sx-bg2); font-size: 13px; color: var(--sx-tx); }
+.tt-lanenow .tt-ic { color: var(--c); width: 14px; height: 14px; margin-top: 3px; }
+.tt-lanenow b { color: var(--sx-hi); font-weight: 600; }
+.tt-lanewarn { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; width: 100%; font-size: 12.5px; color: var(--sx-ye-tx); }
+.tt-lanewarn > .tt-grow { flex: 1 1 150px; }
+.tt-lanewarn.info { color: var(--sx-bl-tx); }
+.tt-lanewarn .tt-ic { width: 14px; height: 14px; }
+.tt-lane > .tt-link { margin-top: auto; display: inline-flex; align-items: center; gap: 4px; }
+.tt-aplist { display: flex; flex-direction: column; gap: 8px; margin-top: -10px; }
+.tt-folds { display: flex; flex-direction: column; gap: 6px; }
+.tt-fd { border-radius: 10px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); }
+.tt-fdh { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; padding: 10px 12px; background: none; border: 0; border-radius: 10px; color: var(--sx-tx); cursor: pointer; text-align: left; }
+.tt-fdh:hover { background: color-mix(in srgb, var(--sx-hi) 4%, transparent); }
+.tt-fdh:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: -2px; }
+.tt-fdh > .tt-ic:first-child { color: var(--c); }
+.tt-fdh b { font-weight: 600; color: var(--sx-hi); font-size: 13.5px; }
+.tt-fdn { font-size: 12px; color: var(--sx-tx1b); font-variant-numeric: tabular-nums; padding: 0 7px; border-radius: 9px; background: var(--sx-ui); }
+.tt-fdh > .tt-ic:last-child { color: var(--sx-tx2); transition: transform .15s; }
+.tt-fd.open .tt-fdh > .tt-ic:last-child { transform: rotate(180deg); }
+.tt-fdb { padding: 0 8px 8px; }
+.tt-fdb .tt-row { background: var(--sx-ui); }
+.tt-fdb .tt-act { padding: 4px 6px; }
+.tt-fine { list-style: none; margin: 0; padding: 2px 6px 4px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--sx-tx1b); }
+.tt-rinfo { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.tt-rinfo > span { color: var(--sx-tx1b); font-size: 12.5px; }
+.tt-rinfo .tt-pills { justify-content: flex-start; flex-wrap: wrap; }
+.tt-more .tt-ic { transition: transform .15s; }
+.tt-more.on .tt-ic { transform: rotate(180deg); }
+.tt-rhead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tt-rhead h2 { font-size: 17px; font-weight: 650; color: var(--sx-hi); }
+.tt-rhead p { margin-top: 2px; color: var(--sx-tx1b); font-size: 13px; }
+.tt-rsteps { color: var(--sx-tx1b); font-size: 12.5px; line-height: 1.5; margin: 0; }
+.tt-rc.paused .tt-rsteps { color: var(--sx-tx2); }
+.tt-when b { color: var(--sx-tx); font-weight: 600; }
+.tt-when > span:not(.tt-where)::before { content: "·"; margin-right: 6px; color: var(--sx-tx2); }
+.tt-when > span { white-space: nowrap; }
+.tt-recr .tt-rsteps { flex: 1 1 100%; }
+.tt-stepwarn { color: var(--sx-ye-tx); font-size: 12px; }
+.tt-one .tt-banner { flex-wrap: wrap; }
+.tt-one .tt-banner > .tt-grow { flex: 1 1 220px; }
+.tt-seg button .tt-ic { vertical-align: -2px; margin-right: 5px; }
+.tt-sth { font-size: 12.5px; font-weight: 600; color: var(--sx-tx1b); margin: 2px 0 -6px; }
+@media (prefers-reduced-motion: reduce) { .tt-fdh > .tt-ic:last-child, .tt-more .tt-ic { transition: none; } }
 /* tablets: the side column under the main one */
 @media (max-width: 991.98px) { .tt-side { max-width: none; flex-basis: 100%; } .tt-rgrid { grid-template-columns: minmax(0, 1fr); } }
 /* phones (Bootstrap's sm): the slab edge to edge with 12px sides; the tabs
@@ -4220,12 +4630,15 @@
   .tt-hero { padding: 14px; gap: 10px; }
   .tt-hero .tt-btn.tt-big { width: 100%; justify-content: center; min-height: 48px; flex-wrap: wrap; }
   .tt-flow > span:not(.tt-fs), .tt-flow > .tt-grow { display: none; }
-  .tt-row, .tt-row.long, .tt-row.look { grid-template-columns: 20px 18px minmax(0, 1fr); align-items: start; padding: 10px; }
-  .tt-row.long, .tt-row.look { grid-template-columns: 18px minmax(0, 1fr) auto; }
-  .tt-row > .tt-ic { margin-top: 2px; }
-  .tt-row .tt-what > span { display: none; }
-  .tt-row .tt-pm { display: flex; }
-  .tt-row > .tt-pills, .tt-row > .tt-est, .tt-row > .tt-ib { display: none; }
+  .tt-row { gap: 8px; padding: 9px 8px; }
+  .tt-lanes { grid-template-columns: minmax(0, 1fr); }
+  .tt-now { padding: 14px; }
+  .tt-now .tt-btn.tt-big { width: 100%; justify-content: center; min-height: 46px; }
+  .tt-gear { padding-left: 8px; padding-right: 8px; order: 1; }
+  .tt-gear .tt-glabel { display: none; }
+  .tt-tabs { order: 2; }
+  .tt-setup li { grid-template-columns: 24px minmax(0, 1fr); }
+  .tt-setupa { grid-column: 2; }
   .tt-fold { display: flex; }
   .tt-sec { display: none; }
   .tt-sec.open { display: block; }
@@ -4235,6 +4648,10 @@
   .tt-two { grid-template-columns: minmax(0, 1fr); }
   .tt-step { grid-template-columns: 20px 18px minmax(0, 1fr) auto; }
   .tt-step > .tt-pill, .tt-step > .tt-est { display: none; }
+  .tt-stepx { grid-column: 1 / -1; }
+  /* 0.8.1: phone hit areas: ticks, small icon buttons and segments at 44 px through their ::before (no layout change) */
+  .tt-box, .tt-ib, .tt-seg button, .tt-x { position: relative; }
+  .tt-box::before, .tt-ib::before, .tt-seg button::before, .tt-x::before { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
   .tt.tt-veil { padding: 0; }
   .tt-sheet, .tt-sheet.tt-wide { width: 100%; border-radius: 0; min-height: 100%; }
   .tt-rgrid { grid-template-columns: minmax(0, 1fr); }
