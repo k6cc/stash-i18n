@@ -63,7 +63,7 @@
 
   const PLUGIN_ID = "LockdownI18n";
   // the manifest's version; validate.sh checks they agree
-  const PLUGIN_VERSION = "2.27.5-1";
+  const PLUGIN_VERSION = "2.27.7-1";
   // the suite's shared runtime (2.23.0, MAINTENANCE §4.12): GraphQL with a
   // timeout, typing, the keyboard owner and "ago". Not its toast (ldToast
   // stays at the top, under the bar: see there) nor its route signal (the
@@ -100,7 +100,7 @@
   // timeout. A copy with a higher RT_VER replaces an older one. Nothing here writes
   // data, and nothing here can start a device. o: { id: the plugin's id }.
   function suiteRuntime(o) {
-    const RT_VER = 1;
+    const RT_VER = 2;
     const W = typeof window !== "undefined" ? window : null;
     const have = W && W.StashSuite;
     let R = have;
@@ -151,44 +151,90 @@
         const fs = D && D.fullscreenElement;
         return fs && fs.tagName !== "VIDEO" ? fs : D && D.body;
       }
-      // ── the toast
+      // ── the toast. RT_VER 2 (2026-12-03, the user: "not dismissable", and
+      // Funscript Toolkit's sat on the player's seek bar and blocked seeking):
+      // a pill at the top centre under Stash's menu bar, away from every
+      // player's controls; a dot in the kind's colour, the action as a quiet
+      // button, a close button on every toast; the timer stops while the
+      // pointer or focus is on it.
       const LIFE = { info: 3000, done: 3000, warn: 8000, error: 8000 };
-      const CSS = "#sx-toasts { position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 2147483000; display: flex;" +
-        " flex-direction: column; align-items: center; gap: 8px; pointer-events: none; max-width: calc(100vw - 24px); }" +
-        " #sx-toasts .sx-toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; max-width: min(420px, calc(100vw - 24px));" +
-        " padding: 9px 14px; color: var(--sx-tx, #CECDC3); font: 13.5px/1.4 system-ui, sans-serif; text-align: left; box-sizing: border-box;" +
-        " background: linear-gradient(180deg, var(--sx-raise, #343331) 0, var(--sx-ui, #282726) 64px); border: 1px solid var(--sx-line, #403E3C);" +
-        " border-top-color: var(--sx-edge, #575653); border-left: 3px solid var(--tk, var(--sx-bl, #4385BE)); border-radius: 12px;" +
-        " box-shadow: 0 1px 0 rgba(0,0,0,.5), 0 20px 50px -12px rgba(0,0,0,.6); }" +
+      const CSS = "#sx-toasts { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 2147483000; display: flex;" +
+        " flex-direction: column; align-items: center; gap: 6px; pointer-events: none; width: max-content; max-width: calc(100vw - 16px); }" +
+        " #sx-toasts .sx-toast { pointer-events: auto; display: flex; align-items: center; gap: 8px; max-width: min(520px, calc(100vw - 16px));" +
+        " min-height: 34px; padding: 4px 4px 4px 12px; color: var(--sx-tx, #CECDC3); font: 13px/1.4 system-ui, sans-serif; text-align: left;" +
+        " box-sizing: border-box; background: var(--sx-raise, #343331); border: 1px solid var(--sx-line, #403E3C); border-top-color: var(--sx-edge, #575653);" +
+        " border-radius: 18px; box-shadow: 0 1px 0 rgba(0,0,0,.45), 0 10px 28px -10px rgba(0,0,0,.6); animation: sx-toast-in .16s ease-out; }" +
+        " #sx-toasts .sx-toast::before { content: \"\"; flex: none; width: 8px; height: 8px; border-radius: 8px; background: var(--tk, var(--sx-bl, #4385BE)); }" +
         " #sx-toasts .sx-toast[data-kind=done] { --tk: var(--sx-gr, #879A39); } #sx-toasts .sx-toast[data-kind=warn] { --tk: var(--sx-ye, #D0A215); }" +
         " #sx-toasts .sx-toast[data-kind=error] { --tk: var(--sx-re, #D14D41); }" +
-        " #sx-toasts .sx-toast button { flex: none; font: inherit; font-size: 13px; padding: 0; border: 0; background: none; cursor: pointer;" +
-        " color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); text-decoration: underline; }" +
-        " @media (max-width: 575.98px) { #sx-toasts { bottom: 84px; } }";
+        " #sx-toasts .sx-toast > span { min-width: 0; padding: 3px 0; overflow-wrap: anywhere; }" +
+        " #sx-toasts .sx-toast button { flex: none; font: inherit; margin: 0; border: 0; background: none; cursor: pointer; border-radius: 13px; }" +
+        " #sx-toasts .sx-toast .sx-act { padding: 3px 9px; font-size: 12.5px; font-weight: 600; color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); }" +
+        " #sx-toasts .sx-toast .sx-act:hover, #sx-toasts .sx-toast .sx-act:focus-visible { background: rgba(67,133,190,.16); }" +
+        " #sx-toasts .sx-toast .sx-x { position: relative; width: 26px; height: 26px; padding: 0; color: var(--sx-tx2, #878580); }" +
+        " #sx-toasts .sx-toast .sx-x::before, #sx-toasts .sx-toast .sx-x::after { content: \"\"; position: absolute; left: 8px; right: 8px; top: 12.25px;" +
+        " height: 1.5px; border-radius: 1px; background: currentColor; transform: rotate(45deg); }" +
+        " #sx-toasts .sx-toast .sx-x::after { transform: rotate(-45deg); }" +
+        " #sx-toasts .sx-toast .sx-x:hover, #sx-toasts .sx-toast .sx-x:focus-visible { color: var(--sx-tx, #CECDC3); background: rgba(255,255,255,.08); }" +
+        " #sx-toasts button:focus-visible { outline: 2px solid var(--sx-bl, #4385BE); outline-offset: 1px; }" +
+        " @keyframes sx-toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }" +
+        " @media (prefers-reduced-motion: reduce) { #sx-toasts .sx-toast { animation: none; } }" +
+        " @media (max-width: 575.98px) { #sx-toasts .sx-toast .sx-x { width: 32px; height: 32px; } #sx-toasts .sx-toast .sx-x::before," +
+        " #sx-toasts .sx-toast .sx-x::after { left: 10px; right: 10px; top: 15.25px; } }";
       let host = null;
       const named = new Map();
+      // Under Stash's menu bar when it is at the top (it sits at the bottom
+      // on some phone layouts); 12 px down in fullscreen. Pure, tested.
+      function toastTop(nav, fs) {
+        if (fs || !nav || !(nav.height > 0)) return 12;
+        return nav.top < 24 && nav.bottom < 200 ? Math.round(nav.bottom + 10) : 12;
+      }
       function ensureHost() {
         if (!D || typeof D.createElement !== "function" || !D.body) return null;
         if (!host) {
-          host = D.createElement("div");
+          // an older runtime's stack and style may be on the page already: take them over
+          host = (D.getElementById && D.getElementById("sx-toasts")) || D.createElement("div");
           host.id = "sx-toasts";
-          if (!D.getElementById || !D.getElementById("sx-toasts-css")) {
-            const st = D.createElement("style");
+          let st = D.getElementById && D.getElementById("sx-toasts-css");
+          if (!st) {
+            st = D.createElement("style");
             st.id = "sx-toasts-css";
-            st.textContent = CSS;
             (D.head || D.body).appendChild(st);
           }
-          try { D.addEventListener("fullscreenchange", () => { const p = uiHost(); if (host && p && host.parentNode !== p) p.appendChild(host); }); } catch (_) {}
+          if (st.getAttribute && st.getAttribute("data-v") !== String(RT_VER)) { st.textContent = CSS; st.setAttribute("data-v", String(RT_VER)); }
+          try { D.addEventListener("fullscreenchange", () => { const p = uiHost(); if (host && p && host.parentNode !== p) p.appendChild(host); place(); }); } catch (_) {}
         }
         const p = uiHost();
         if (p && host.parentNode !== p) p.appendChild(host);
+        place();
         return host;
+      }
+      function place() {
+        if (!host || !host.style) return;
+        let nav = null;
+        try { const n = D.querySelector && D.querySelector(".top-nav, nav.navbar"); nav = n && n.getBoundingClientRect ? n.getBoundingClientRect() : null; } catch (_) {}
+        host.style.top = `${toastTop(nav, host.parentNode !== D.body)}px`;
+        host.style.bottom = "";
       }
       function closeToast(el) {
         if (!el) return;
         clearTimeout(el.__sxT);
         if (el.parentNode) el.parentNode.removeChild(el);
         for (const [k, v] of named) if (v === el) named.delete(k);
+      }
+      // the timer: stopped while the pointer or focus is on the toast, the rest after
+      function arm(el, ms) {
+        clearTimeout(el.__sxT);
+        el.__sxLeft = ms;
+        el.__sxEnd = Date.now() + ms;
+        el.__sxT = ms > 0 && !el.__sxHold ? later(() => closeToast(el), ms) : null;
+      }
+      function hold(el, on) {
+        if (on === !!el.__sxHold) return;
+        el.__sxHold = on;
+        if (!(el.__sxLeft > 0)) return;
+        if (on) { clearTimeout(el.__sxT); el.__sxLeft = Math.max(800, el.__sxEnd - Date.now()); }
+        else arm(el, Math.max(1500, el.__sxLeft));
       }
       function toast(text, kind, opts) {
         const k = LIFE[kind] ? kind : "info", op = opts || {};
@@ -201,6 +247,10 @@
           el.className = "sx-toast";
           h.appendChild(el);
           if (key) named.set(key, el);
+          el.addEventListener("mouseenter", () => hold(el, true));
+          el.addEventListener("mouseleave", () => hold(el, false));
+          el.addEventListener("focusin", () => hold(el, true));
+          el.addEventListener("focusout", () => hold(el, false));
         }
         // three at most: the oldest goes
         while (h.children && h.children.length > 3) closeToast(h.firstChild);
@@ -215,13 +265,19 @@
         if (act) {
           const b = D.createElement("button");
           b.type = "button";
+          b.className = "sx-act";
           b.textContent = String(act.label);
           b.addEventListener("click", (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); closeToast(el); try { act.fn(); } catch (_) {} });
           el.appendChild(b);
         }
-        const ms = typeof op.ms === "number" ? op.ms : act ? 8000 : LIFE[k];
-        clearTimeout(el.__sxT);
-        if (ms > 0) el.__sxT = later(() => closeToast(el), ms);
+        const x = D.createElement("button");
+        x.type = "button";
+        x.className = "sx-x";
+        x.setAttribute("aria-label", tc("关闭", "Close"));
+        x.setAttribute("title", tc("关闭", "Close"));
+        x.addEventListener("click", (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); closeToast(el); });
+        el.appendChild(x);
+        arm(el, typeof op.ms === "number" ? op.ms : act ? 8000 : LIFE[k]);
         return { close: () => closeToast(el), el };
       }
       // ── the keyboard owner
@@ -318,7 +374,7 @@
         set.add(fn);
         return () => { set.delete(fn); };
       }
-      return { ver: RT_VER, toast, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost };
+      return { ver: RT_VER, toast, toastTop, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost };
     }
   }
   const SAVE_MS = 15000;              // progress (watch time, playhead) is written at most this often
@@ -3959,8 +4015,24 @@
   // picture a performer gets their initial on a tinted ground.
   const LB_HUES = ["pu", "cy", "re", "bl", "ye", "ma", "gr", "or"];
   const hueOf = (s) => LB_HUES[[...String(s || "")].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7) % LB_HUES.length];
-  function lbPicHtml(kind, name, img, big, duo) {
+  // 2.27.7 (user: "if i locked down on a performer then their image should
+  // be the biggest along with smaller ones for the rest"): a group run with a
+  // Lock in puts the one locked in on first, drawn big, the others small.
+  // Without a Lock in (or one not in the group) the faces stay equal.
+  function leadDuo(x) {
+    const duo = duoOf(x);
+    const id = duo && x.lockIn && x.lockIn.id != null ? String(x.lockIn.id) : "";
+    const i = id ? duo.findIndex((p) => p && String(p.id) === id) : -1;
+    if (i < 0) return { duo, lead: false };
+    return { duo: [duo[i], ...duo.filter((_, j) => j !== i)], lead: true };
+  }
+  function lbPicHtml(kind, name, img, big, duo, lead) {
     const nm = escapeHtml(name || "?");
+    if (lead && duo && duo.length > 1) {
+      const all = duo.slice(0, DUO_MAX);
+      return `<span class="ld-lbduo ld-lblead ld-lbr${all.length - 1}">${all.map((p, i) =>
+        `<span class="ld-lbcell${i ? "" : " ld-lbbig"}">${lbPicHtml("performer", p.name, p.image_path || "", big && !i)}</span>`).join("")}</span>`;
+    }
     // 2.14: a duo, the two photos side by side. 2.24.4 (user: duo and group runs "get cut off from
     // below"): every member, filling the whole picture: two side by side, three as one tall and two
     // stacked, four as two by two (each a 2:3 cell, the card's own shape)
@@ -3990,7 +4062,13 @@
   };
   function pfHtml(x, name, image, size, kind) {
     const k = kind || (x && x.kind) || "performer", sz = size || "h";
-    const duo = k === "performer" ? duoOf(x) : null;
+    const ld = k === "performer" ? leadDuo(x) : { duo: null, lead: false };
+    const duo = ld.duo;
+    if (duo && ld.lead) {
+      const shown = duo.slice(0, DUO_MAX);   // a group is at most DUO_MAX: no +N here
+      return `<span class="ld-pf2 ld-pf2-${sz} ld-pflead">${pfHtml(null, shown[0].name, shown[0].image_path || shown[0].image, sz, "performer")}` +
+        `<span class="ld-pfrest">${shown.slice(1).map((p) => pfHtml(null, p.name, p.image_path || p.image, sz, "performer")).join("")}</span></span>`;
+    }
     // 2.25.0 (user: "I think it can show up to 4 performers then fold"): every face up to
     // DUO_MAX, +N only past it; three or four sit in a row on one top line (ld-pfn3/4)
     if (duo) {
@@ -4019,11 +4097,11 @@
     return `<section class="ld-lbpod" aria-label="${tc("领奖台", "Podium")}"><div class="ld-lbpodrow" data-a="pod">` + v.podium.map((r) => {
       const x = r.x, h = runHeat(x), kl = kindLabel(x);
       return `<div class="ld-lbstep ld-s${r.rank}"><article class="ld-lbpc ld-p${r.rank}${r.latest ? " ld-latest" : ""}${open === x.id ? " ld-open" : ""}" ` +
-        `data-open="${escapeHtml(x.id)}" role="button" tabindex="0" aria-expanded="${open === x.id}" aria-label="${escapeHtml(tc(`第 ${r.rank} 名：${x.name || "?"}，${lbNum(x.score)}`, `Place ${r.rank}: ${x.name || "?"}, ${lbNum(x.score)}`))}">` +
-        `<div class="ld-lbpic">${lbPicHtml(x.kind, x.name, runPic(x, cache), true, duoOf(x))}` +
-          `<div class="ld-lbcap"><b>${escapeHtml(x.name || "?")}</b><span>${escapeHtml([kl, tc(`锁定 ${fmtMinutes((x.ms || 0) / 60000)}`, `${fmtMinutes((x.ms || 0) / 60000)} locked`)].filter(Boolean).join(" · "))}</span></div>` +
-          `<span class="ld-lbmedal" aria-label="${tc(`第 ${r.rank} 名`, `Place ${r.rank}`)}">${r.rank}</span>${wayHtml(x, "ld-onpic")}` +
-          `${r.best ? `<span class="ld-lbpb">${tc("个人最佳", "Personal best")}</span>` : ""}${r.latest ? `<span class="ld-lbnew">${tc("最新一局", "Latest run")}</span>` : ""}</div>` +
+        `data-open="${escapeHtml(x.id)}" role="button" tabindex="0" aria-expanded="${open === x.id}" aria-label="${escapeHtml(`Place ${r.rank}: ${x.name || "?"}, ${lbNum(x.score)}`)}">` +
+        `<div class="ld-lbpic">${(() => { const ld = leadDuo(x); return lbPicHtml(x.kind, x.name, runPic(x, cache), true, ld.duo, ld.lead); })()}` +
+          `<div class="ld-lbcap"><b>${escapeHtml(x.name || "?")}</b><span>${escapeHtml([kl, `${fmtMinutes((x.ms || 0) / 60000)} locked`].filter(Boolean).join(" · "))}</span></div>` +
+          `<span class="ld-lbmedal" aria-label="Place ${r.rank}">${r.rank}</span>${wayHtml(x, "ld-onpic")}` +
+          `${r.best ? '<span class="ld-lbpb">Personal best</span>' : ""}${r.latest ? '<span class="ld-lbnew">Latest run</span>' : ""}</div>` +
         `<div class="ld-lbscore"><b>${lbNum(x.score)}</b><span${typeof x.at === "number" ? ` title="${escapeHtml(fmtStamp(x.at))}"` : ""}>${escapeHtml(shortDate(x.at, now))}</span></div>` +
         heatRow(h) +
         `<div class="ld-lbhow">${escapeHtml(howLine(x))}</div></article>` +
@@ -4081,7 +4159,7 @@
                    x.skipsUsed ? tc(`${x.skipsUsed} 次跳过`, plural(x.skipsUsed, "skip", "skips")) : tc("未跳过", "no skips"), x.pics > 0 ? tc(`${x.pics} 张图片`, plural(x.pics, "picture", "pictures")) : ""].filter(Boolean).join(" · ");
     return `<div class="ld-lbitem${open ? " ld-open" : ""}"><button type="button" class="ld-lbrow${r.latest ? " ld-latest" : ""}" data-open="${escapeHtml(x.id)}" aria-expanded="${open}">` +
       `<span class="ld-lbrank">${r.rank}</span>` +
-      `<span class="ld-lbthumb ld-k-${escapeHtml(x.kind || "performer")}">${lbPicHtml(x.kind, x.name, runPic(x, cache), false, duoOf(x))}</span>` +
+      `<span class="ld-lbthumb ld-k-${escapeHtml(x.kind || "performer")}">${(() => { const ld = leadDuo(x); return lbPicHtml(x.kind, x.name, runPic(x, cache), false, ld.duo, ld.lead); })()}</span>` +
       `<span class="ld-lbmain"><span class="ld-lbname"><b>${escapeHtml(x.name || "?")}</b>${kl ? `<small>${kl}</small>` : ""}` +
         `${r.latest ? `<span class="ld-lbnew">${tc("最新一局", "Latest run")}</span>` : ""}</span>` +
         `<span class="ld-lbchips">${wayHtml(x)}${chips}</span><span class="ld-lbsmall">${escapeHtml(small)}</span>` +
@@ -4508,7 +4586,7 @@
                               EMPTY_LEARN, learnDecay, parseLearn, learnFromRun, learnAdd, learnWeight, learnWeights, pickWeighted, learnLists,
                               // 2.27.0
                               LOCKIN_PER_MIN, LOCKIN_CAP_MS, LOCKIN_KEEP, LOCKIN_KEEP_MIN_MS, LOCKIN_FINISH_MS, lockInDue, lockedIn, handPlayLockIn, lockInMs, handBreakLock,
-                              lockInPts, lockBreaks, lockInText, lockPool, PW_KEEP, PW_STATS_MAX, LB_PERF_ROWS, LB_PERF_MORE, pwGet, pwWho, pwAdd, pwMerge, pwSlim, pwOfEntry,
+                              lockInPts, lockBreaks, lockInText, leadDuo, pfHtml, lockPool, PW_KEEP, PW_STATS_MAX, LB_PERF_ROWS, LB_PERF_MORE, pwGet, pwWho, pwAdd, pwMerge, pwSlim, pwOfEntry,
                               pwStatsAdd, pwFromHistory, perfRanking, perfRankHtml };
     return;
   }
@@ -5886,6 +5964,13 @@ body.ld-checking #ld-veil { display: block; }
 .ld-lbduo { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr; gap: 2px; background: var(--sx-bg2); }
 .ld-lbduo.ld-lbn3, .ld-lbduo.ld-lbn4 { grid-template-rows: 1fr 1fr; }
 .ld-lbduo.ld-lbn3 > :first-child { grid-row: 1 / span 2; }
+/* 2.27.7: the one locked in on big on top, the others in a row under it */
+.ld-lbduo.ld-lblead { grid-template-columns: repeat(var(--n, 1), 1fr); grid-template-rows: 2fr 1fr; }
+.ld-lbduo.ld-lblead.ld-lbr1 { --n: 1; } .ld-lbduo.ld-lblead.ld-lbr2 { --n: 2; } .ld-lbduo.ld-lblead.ld-lbr3 { --n: 3; }
+.ld-lbduo.ld-lblead > .ld-lbcell { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.ld-lbduo.ld-lblead > .ld-lbbig { grid-column: 1 / -1; }
+.ld-lbduo.ld-lblead > .ld-lbcell > .ld-lbinit { font-size: 14px; padding-bottom: 0; }
+.ld-lbpic .ld-lbduo.ld-lblead > .ld-lbbig > .ld-lbinit { font-size: 72px; }
 .ld-lbduo > .ld-lbphoto, .ld-lbduo > .ld-lbinit { position: relative; inset: auto; min-width: 0; min-height: 0; width: 100%; height: 100%; }
 .ld-lbduo.ld-lbn3 > .ld-lbinit, .ld-lbduo.ld-lbn4 > .ld-lbinit { font-size: 16px; padding-bottom: 0; }
 .ld-lbpic .ld-lbduo.ld-lbn3 > .ld-lbinit, .ld-lbpic .ld-lbduo.ld-lbn4 > .ld-lbinit { font-size: 48px; }
@@ -6888,6 +6973,12 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-pf-xl, .ld-pf-l { border: 3px solid var(--sx-re);
   box-shadow: 0 0 0 6px color-mix(in srgb, var(--sx-re) 16%, transparent), 0 18px 44px -12px color-mix(in srgb, var(--sx-re) 70%, transparent); }
 .ld-pf2 { flex: none; display: inline-flex; align-items: center; }
+/* 2.27.7: the one locked in on at full size, the others half as tall in two rows beside it */
+.ld-pf2.ld-pflead { --lh: 54px; align-items: flex-start; gap: 2px; }
+.ld-pf2-xs.ld-pflead { --lh: 36px; } .ld-pf2-s.ld-pflead { --lh: 66px; } .ld-pf2-m.ld-pflead { --lh: 114px; }
+.ld-pf2-l.ld-pflead { --lh: 174px; } .ld-pf2-xl.ld-pflead { --lh: 225px; }
+.ld-pflead > .ld-pfrest { display: grid; grid-auto-flow: column; grid-template-rows: repeat(2, calc((var(--lh) - 2px) / 2)); gap: 2px; align-items: center; }
+.ld-pflead > .ld-pfrest > .ld-pf { height: calc((var(--lh) - 2px) / 2); width: calc((var(--lh) - 2px) / 3); margin: 0; border-radius: 5px; box-shadow: none; border-width: 1px; }
 .ld-pf2 > .ld-pf + .ld-pf { margin-left: -12px; box-shadow: 0 0 0 2px var(--sx-bg); }
 .ld-pf2-xl > .ld-pf { width: 150px; height: 225px; } .ld-pf2-xl > .ld-pf + .ld-pf { margin-left: -60px; margin-top: 60px; }
 .ld-pf2-l > .ld-pf { width: 116px; height: 174px; } .ld-pf2-l > .ld-pf + .ld-pf { margin-left: -44px; margin-top: 44px; }
