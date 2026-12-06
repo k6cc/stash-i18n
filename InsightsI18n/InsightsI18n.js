@@ -22,7 +22,7 @@
   window.__InsightsI18nLoaded = true;
 
   // ==================== i18n ====================
-  var PLUGIN_VERSION = '2.17.0-1';
+  var PLUGIN_VERSION = '2.17.2-1';
   var _intlLocale = '';
   function tc(zh, en) {
     if (_intlLocale.indexOf('zh') === 0) return zh;
@@ -77,7 +77,7 @@
   // timeout. A copy with a higher RT_VER replaces an older one. Nothing here writes
   // data, and nothing here can start a device. o: { id: the plugin's id }.
   function suiteRuntime(o) {
-    const RT_VER = 1;
+    const RT_VER = 2;
     const W = typeof window !== "undefined" ? window : null;
     const have = W && W.StashSuite;
     let R = have;
@@ -128,44 +128,90 @@
         const fs = D && D.fullscreenElement;
         return fs && fs.tagName !== "VIDEO" ? fs : D && D.body;
       }
-      // ── the toast
+      // ── the toast. RT_VER 2 (2026-12-03, the user: "not dismissable", and
+      // Funscript Toolkit's sat on the player's seek bar and blocked seeking):
+      // a pill at the top centre under Stash's menu bar, away from every
+      // player's controls; a dot in the kind's colour, the action as a quiet
+      // button, a close button on every toast; the timer stops while the
+      // pointer or focus is on it.
       const LIFE = { info: 3000, done: 3000, warn: 8000, error: 8000 };
-      const CSS = "#sx-toasts { position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 2147483000; display: flex;" +
-        " flex-direction: column; align-items: center; gap: 8px; pointer-events: none; max-width: calc(100vw - 24px); }" +
-        " #sx-toasts .sx-toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; max-width: min(420px, calc(100vw - 24px));" +
-        " padding: 9px 14px; color: var(--sx-tx, #CECDC3); font: 13.5px/1.4 system-ui, sans-serif; text-align: left; box-sizing: border-box;" +
-        " background: linear-gradient(180deg, var(--sx-raise, #343331) 0, var(--sx-ui, #282726) 64px); border: 1px solid var(--sx-line, #403E3C);" +
-        " border-top-color: var(--sx-edge, #575653); border-left: 3px solid var(--tk, var(--sx-bl, #4385BE)); border-radius: 12px;" +
-        " box-shadow: 0 1px 0 rgba(0,0,0,.5), 0 20px 50px -12px rgba(0,0,0,.6); }" +
+      const CSS = "#sx-toasts { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 2147483000; display: flex;" +
+        " flex-direction: column; align-items: center; gap: 6px; pointer-events: none; width: max-content; max-width: calc(100vw - 16px); }" +
+        " #sx-toasts .sx-toast { pointer-events: auto; display: flex; align-items: center; gap: 8px; max-width: min(520px, calc(100vw - 16px));" +
+        " min-height: 34px; padding: 4px 4px 4px 12px; color: var(--sx-tx, #CECDC3); font: 13px/1.4 system-ui, sans-serif; text-align: left;" +
+        " box-sizing: border-box; background: var(--sx-raise, #343331); border: 1px solid var(--sx-line, #403E3C); border-top-color: var(--sx-edge, #575653);" +
+        " border-radius: 18px; box-shadow: 0 1px 0 rgba(0,0,0,.45), 0 10px 28px -10px rgba(0,0,0,.6); animation: sx-toast-in .16s ease-out; }" +
+        " #sx-toasts .sx-toast::before { content: \"\"; flex: none; width: 8px; height: 8px; border-radius: 8px; background: var(--tk, var(--sx-bl, #4385BE)); }" +
         " #sx-toasts .sx-toast[data-kind=done] { --tk: var(--sx-gr, #879A39); } #sx-toasts .sx-toast[data-kind=warn] { --tk: var(--sx-ye, #D0A215); }" +
         " #sx-toasts .sx-toast[data-kind=error] { --tk: var(--sx-re, #D14D41); }" +
-        " #sx-toasts .sx-toast button { flex: none; font: inherit; font-size: 13px; padding: 0; border: 0; background: none; cursor: pointer;" +
-        " color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); text-decoration: underline; }" +
-        " @media (max-width: 575.98px) { #sx-toasts { bottom: 84px; } }";
+        " #sx-toasts .sx-toast > span { min-width: 0; padding: 3px 0; overflow-wrap: anywhere; }" +
+        " #sx-toasts .sx-toast button { flex: none; font: inherit; margin: 0; border: 0; background: none; cursor: pointer; border-radius: 13px; }" +
+        " #sx-toasts .sx-toast .sx-act { padding: 3px 9px; font-size: 12.5px; font-weight: 600; color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); }" +
+        " #sx-toasts .sx-toast .sx-act:hover, #sx-toasts .sx-toast .sx-act:focus-visible { background: rgba(67,133,190,.16); }" +
+        " #sx-toasts .sx-toast .sx-x { position: relative; width: 26px; height: 26px; padding: 0; color: var(--sx-tx2, #878580); }" +
+        " #sx-toasts .sx-toast .sx-x::before, #sx-toasts .sx-toast .sx-x::after { content: \"\"; position: absolute; left: 8px; right: 8px; top: 12.25px;" +
+        " height: 1.5px; border-radius: 1px; background: currentColor; transform: rotate(45deg); }" +
+        " #sx-toasts .sx-toast .sx-x::after { transform: rotate(-45deg); }" +
+        " #sx-toasts .sx-toast .sx-x:hover, #sx-toasts .sx-toast .sx-x:focus-visible { color: var(--sx-tx, #CECDC3); background: rgba(255,255,255,.08); }" +
+        " #sx-toasts button:focus-visible { outline: 2px solid var(--sx-bl, #4385BE); outline-offset: 1px; }" +
+        " @keyframes sx-toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }" +
+        " @media (prefers-reduced-motion: reduce) { #sx-toasts .sx-toast { animation: none; } }" +
+        " @media (max-width: 575.98px) { #sx-toasts .sx-toast .sx-x { width: 32px; height: 32px; } #sx-toasts .sx-toast .sx-x::before," +
+        " #sx-toasts .sx-toast .sx-x::after { left: 10px; right: 10px; top: 15.25px; } }";
       let host = null;
       const named = new Map();
+      // Under Stash's menu bar when it is at the top (it sits at the bottom
+      // on some phone layouts); 12 px down in fullscreen. Pure, tested.
+      function toastTop(nav, fs) {
+        if (fs || !nav || !(nav.height > 0)) return 12;
+        return nav.top < 24 && nav.bottom < 200 ? Math.round(nav.bottom + 10) : 12;
+      }
       function ensureHost() {
         if (!D || typeof D.createElement !== "function" || !D.body) return null;
         if (!host) {
-          host = D.createElement("div");
+          // an older runtime's stack and style may be on the page already: take them over
+          host = (D.getElementById && D.getElementById("sx-toasts")) || D.createElement("div");
           host.id = "sx-toasts";
-          if (!D.getElementById || !D.getElementById("sx-toasts-css")) {
-            const st = D.createElement("style");
+          let st = D.getElementById && D.getElementById("sx-toasts-css");
+          if (!st) {
+            st = D.createElement("style");
             st.id = "sx-toasts-css";
-            st.textContent = CSS;
             (D.head || D.body).appendChild(st);
           }
-          try { D.addEventListener("fullscreenchange", () => { const p = uiHost(); if (host && p && host.parentNode !== p) p.appendChild(host); }); } catch (_) {}
+          if (st.getAttribute && st.getAttribute("data-v") !== String(RT_VER)) { st.textContent = CSS; st.setAttribute("data-v", String(RT_VER)); }
+          try { D.addEventListener("fullscreenchange", () => { const p = uiHost(); if (host && p && host.parentNode !== p) p.appendChild(host); place(); }); } catch (_) {}
         }
         const p = uiHost();
         if (p && host.parentNode !== p) p.appendChild(host);
+        place();
         return host;
+      }
+      function place() {
+        if (!host || !host.style) return;
+        let nav = null;
+        try { const n = D.querySelector && D.querySelector(".top-nav, nav.navbar"); nav = n && n.getBoundingClientRect ? n.getBoundingClientRect() : null; } catch (_) {}
+        host.style.top = `${toastTop(nav, host.parentNode !== D.body)}px`;
+        host.style.bottom = "";
       }
       function closeToast(el) {
         if (!el) return;
         clearTimeout(el.__sxT);
         if (el.parentNode) el.parentNode.removeChild(el);
         for (const [k, v] of named) if (v === el) named.delete(k);
+      }
+      // the timer: stopped while the pointer or focus is on the toast, the rest after
+      function arm(el, ms) {
+        clearTimeout(el.__sxT);
+        el.__sxLeft = ms;
+        el.__sxEnd = Date.now() + ms;
+        el.__sxT = ms > 0 && !el.__sxHold ? later(() => closeToast(el), ms) : null;
+      }
+      function hold(el, on) {
+        if (on === !!el.__sxHold) return;
+        el.__sxHold = on;
+        if (!(el.__sxLeft > 0)) return;
+        if (on) { clearTimeout(el.__sxT); el.__sxLeft = Math.max(800, el.__sxEnd - Date.now()); }
+        else arm(el, Math.max(1500, el.__sxLeft));
       }
       function toast(text, kind, opts) {
         const k = LIFE[kind] ? kind : "info", op = opts || {};
@@ -178,6 +224,10 @@
           el.className = "sx-toast";
           h.appendChild(el);
           if (key) named.set(key, el);
+          el.addEventListener("mouseenter", () => hold(el, true));
+          el.addEventListener("mouseleave", () => hold(el, false));
+          el.addEventListener("focusin", () => hold(el, true));
+          el.addEventListener("focusout", () => hold(el, false));
         }
         // three at most: the oldest goes
         while (h.children && h.children.length > 3) closeToast(h.firstChild);
@@ -192,13 +242,19 @@
         if (act) {
           const b = D.createElement("button");
           b.type = "button";
+          b.className = "sx-act";
           b.textContent = String(act.label);
           b.addEventListener("click", (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); closeToast(el); try { act.fn(); } catch (_) {} });
           el.appendChild(b);
         }
-        const ms = typeof op.ms === "number" ? op.ms : act ? 8000 : LIFE[k];
-        clearTimeout(el.__sxT);
-        if (ms > 0) el.__sxT = later(() => closeToast(el), ms);
+        const x = D.createElement("button");
+        x.type = "button";
+        x.className = "sx-x";
+        x.setAttribute("aria-label", tc("关闭", "Close"));
+        x.setAttribute("title", tc("关闭", "Close"));
+        x.addEventListener("click", (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); closeToast(el); });
+        el.appendChild(x);
+        arm(el, typeof op.ms === "number" ? op.ms : act ? 8000 : LIFE[k]);
         return { close: () => closeToast(el), el };
       }
       // ── the keyboard owner
@@ -295,7 +351,7 @@
         set.add(fn);
         return () => { set.delete(fn); };
       }
-      return { ver: RT_VER, toast, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost };
+      return { ver: RT_VER, toast, toastTop, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost };
     }
   }
 
@@ -1543,11 +1599,15 @@
       }
       v.groups = [...seen.values()];
     }
+    // 2.17.2 (the user: removing duplicates "keeps giving errors"): Stash
+    // keeps one id per stash-box on a scene (UNIQUE scene_id, endpoint), and
+    // a copy linked to another StashDB entry failed the whole merge. The kept
+    // scene's link wins, then the first copy's; mergePlan names the ones left
+    // out and they go into the merge history.
     if (ok("stash_ids")) {
       const seen = new Map();
       for (const s of all) for (const x of s.stash_ids || []) {
-        const k = `${x.endpoint}|${x.stash_id}`;
-        if (!seen.has(k)) seen.set(k, { endpoint: x.endpoint, stash_id: x.stash_id });
+        if (!seen.has(x.endpoint)) seen.set(x.endpoint, { endpoint: x.endpoint, stash_id: x.stash_id });
       }
       v.stash_ids = [...seen.values()];
     }
@@ -1575,6 +1635,11 @@
   // are Stash scenes (GraphQL shape: o_counter, play_count, scene_markers,
   // tags, files { width height video_codec }...). `have` as mergeValues.
   // Returns { values, moves: {...}, text, parts }.
+  // a stash-box's name from its endpoint: StashDB, or its host. Pure, tested.
+  function boxName(url) {
+    const h = (/^[a-z]+:\/\/([^/:]+)/i.exec(String(url || "")) || [])[1] || String(url || "");
+    return /(^|\.)stashdb\.org$/i.test(h) ? "StashDB" : h.replace(/^www\./i, "");
+  }
   function mergePlan(keep, drops, have, opts = {}) {
     const values = mergeValues(keep, drops, have);
     const ids = (s, k) => (s[k] || []).map((x) => String(x.id));
@@ -1597,6 +1662,14 @@
       urls: (values.urls || []).length - (keep.urls || []).length,
       organized: !keep.organized && !!values.organized, rating, filled,
     };
+    // 2.17.2: links Stash cannot hold beside the kept one (one per stash-box)
+    const keptIds = new Set((values.stash_ids || []).map((x) => `${x.endpoint}|${x.stash_id}`));
+    const lostIds = [];
+    if (values.stash_ids) for (const s of drops) for (const x of s.stash_ids || []) {
+      const k = `${x.endpoint}|${x.stash_id}`;
+      if (!keptIds.has(k) && !lostIds.some((y) => `${y.endpoint}|${y.stash_id}` === k)) lostIds.push({ endpoint: x.endpoint, stash_id: x.stash_id, scene: String(s.id) });
+    }
+    moves.lostIds = lostIds;
     const n = (x, zh, w, ws = `${w}s`) => tc(`${x} ${zh}`, `${x} ${x === 1 ? w : ws}`);
     const FIELD_ZH = { title: "标题", code: "编号", details: "详情", director: "导演", date: "日期", studio: "工作室" };
     const parts = [];
@@ -1618,11 +1691,14 @@
     const list = (xs) => (xs.length < 2 ? xs.join("") : tc(`${xs.slice(0, -1).join("、")}和${xs[xs.length - 1]}`, `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`));
     const from = list(drops.map(label));
     const whose = drops.length === 1 ? tc(`${name(drops[0])} 的文件`, `${name(drops[0])}'s file`) : tc("它们各自的文件", "their files");
+    const loser = (x) => `${boxName(x.endpoint)} ${x.stash_id}`;
     const text = tc(
       `保留 ${label(keep)}。${parts.length ? `从 ${from} 转移 ${list(parts)}` : `没有可从 ${from} 转移的内容`}，然后删除 ${whose}。` +
-        (rating && rating.note ? ` 两份评分不同：${rating.note}。` : ""),
+        (rating && rating.note ? ` 两份评分不同：${rating.note}。` : "") +
+        (lostIds.length ? ` Stash 每个 stash-box 只保留一条关联，因此${lostIds.length === 1 ? "这一条" : "这几条"}不保留：${list(lostIds.map(loser))}。` : ""),
       `Keeps ${label(keep)}. ${parts.length ? `Moves ${list(parts)} from ${from}` : `Nothing to move from ${from}`}, then deletes ${whose}.` +
-        (rating && rating.note ? ` The ratings differ: ${rating.note}.` : "")
+        (rating && rating.note ? ` The ratings differ: ${rating.note}.` : "") +
+        (lostIds.length ? ` Stash keeps one link per stash-box, so ${lostIds.length === 1 ? "this one stays out" : "these stay out"}: ${lostIds.map(loser).join(", ")}.` : "")
     );
     return { values, moves, text, parts };
   }
@@ -2289,7 +2365,7 @@
       countryCode, codecName, containerName, resBucket, fpsBucket, shapeOf, percentile, fileStats, upgrades, spaceHogs,
       healthScore, gradeOf, rawAge, dateConflicts, sameNames, futureDates, emptyStudios, shotOn, growth, tagCounts, coTags, networks,
       pairs, newFaces, ageCounts, notable, nonstop,
-      isEfficient, dupChoose, dupPick, mergePlan, parseDupLog, withDupLog, DUP_LOG_MAX, CODEC_EFF, picQuality, stars, mergeValues, notEfficient, isOrdinal, ordinalKey, strength, rankTraits, liftPos, LIFT_ROW_MIN, LIFT_TOT_MIN, liftSure, pullsOf, tabInView,
+      isEfficient, dupChoose, dupPick, mergePlan, boxName, parseDupLog, withDupLog, DUP_LOG_MAX, CODEC_EFF, picQuality, stars, mergeValues, notEfficient, isOrdinal, ordinalKey, strength, rankTraits, liftPos, LIFT_ROW_MIN, LIFT_TOT_MIN, liftSure, pullsOf, tabInView,
       sceneTotals, totalsMatch, activityDiff, mergeScenes, parseLockdown, lockdownModel,
       codecTier, isPoor, tierColor, TIER_COLOR, audioColor, RES_COLOR, CODEC_RANK, nextConfig, withWatch, moviesRenamed,
       mvUrl, toolkitTab, refreshStash,
