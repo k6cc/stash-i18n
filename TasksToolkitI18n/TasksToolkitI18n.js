@@ -355,6 +355,12 @@
   const KIT_STEP_ZH = {
     SceneToolkitUpdates: ["Scenes Toolkit：查找已更新的场景",
       "只读取：向 stash-box 询问已关联场景的记录自 Stash 收录以来有哪些变化；有差异的内容等你在它的 Update 标签页查看"],
+    SceneToolkitFill: ["Scenes Toolkit：规划缺失的演员",
+      "只读取：列出已关联场景的 stash-box 记录里有、而 Stash 缺少的演员与工作室；在它的 Fill 标签页核对并保存"],
+    SceneToolkitDisagree: ["Scenes Toolkit：查找不一致",
+      "只读取：列出 Stash 与 stash-box 在工作室、日期、标题、演员或编号上不一致的地方；在它的 Disagrees 标签页核对"],
+    SceneToolkitLinks: ["Scenes Toolkit：规划来自另一个 stash-box 的关联",
+      "只读取：向它 Links 标签页最后选择的 stash-box（否则 FansDB）询问它同样拥有的已关联场景；在它的 Links 标签页核对并添加"],
   };
   const AP_STEP_ZH = {
     archive: ["Archive Toolkit：归档 Ready 场景",
@@ -2662,7 +2668,7 @@
     const moves = ROUTINE_AP.filter((k) => { const c = catOf(k); return kits.some((x) => x.id === c.kit && x.present && stepServer(c, x.version)); });
     // 0.8.1 (Impeccable 2026-12-02): a scan that may save says so here too, as on the Overview ("May save")
     const mi = (k) => { const c = catOf(k); const note = c.ap ? tc("移动文件", "Moves files") : c.saves ? tc("可能保存", "May save") : c.locks ? tc("锁定 Stash", "Locks Stash") : c.long ? tc("重 · 数小时", "Heavy · hours") : c.heavy ? tc("重", "Heavy") : tc("轻", "Light");
-      return `<button class="tt-mi" style="--c:${tok(c.c)}" data-a="addstep" data-k="${esc(k)}">${ic(c.icon)}${esc(c.name)}<span${c.saves || c.ap ? ' class="tt-ye-tx"' : ""}>${esc(c.browser ? fmtEst(estimate(k, S.lib, S.data.history)) : note)}</span></button>`; };
+      return `<button class="tt-mi" style="--c:${tok(c.c)}" data-a="addstep" data-k="${esc(k)}">${ic(c.icon)}${esc(stepName(k))}<span${c.saves || c.ap ? ' class="tt-ye-tx"' : ""}>${esc(c.browser ? fmtEst(estimate(k, S.lib, S.data.history)) : note)}</span></button>`; };
     const armDel = S.armed === "delr";
     const s = r.sched;
     return `<div class="tt-sheet" role="dialog" aria-modal="true" aria-label="${S.sheet.isNew ? tc("新建例程", "New routine") : tc(`编辑例程 ${esc(r.name)}`, `Edit routine ${esc(r.name)}`)}">
@@ -2675,11 +2681,11 @@
           // 0.9.0 (user: "very dense full of text"): what a step does is its tooltip; the row says only a problem, and no "Light" pill
           const warn = off ? tc("未安装或在此关闭：按失败跳过", "Not installed or off here: skipped as failed") : c.only && !stepServer(c, S.kitVer[c.kit]) ? tc(`需要 ${kitName(c.kit)} ${c.min}：更新前会跳过`, `Needs ${kitName(c.kit)} ${c.min}: skipped until it is updated`)
             : r.where === "server" && c.kit && !kitServer(c.kit, S.kitVer[c.kit]) ? tc(`此版本只在它的页面上规划扫描：要用于服务器脚本请更新到 ${c.min}`, `This version plans its scan on its page only: update it to ${c.min} for the server script`) : "";
-          return `<div class="tt-step${k === "scan" ? " tt-stepscan" : ""}" style="--c:${tok(c.c)}" tabindex="0" data-step="${i}" role="group" aria-label="${tc(`第 ${i + 1} 步：${esc(c.name)}`, `Step ${i + 1}: ${esc(c.name)}`)}"${c.sub ? ` title="${esc(c.sub)}"` : ""}><span class="tt-num">${i + 1}</span>${ic(c.icon)}
-            <div class="tt-what"><b>${esc(c.name)}</b>${warn ? `<span class="tt-stepwarn">${esc(warn)}</span>` : ""}</div>
+          return `<div class="tt-step${k === "scan" ? " tt-stepscan" : ""}" style="--c:${tok(c.c)}" tabindex="0" data-step="${i}" role="group" aria-label="${tc(`第 ${i + 1} 步：${esc(stepName(k))}`, `Step ${i + 1}: ${esc(stepNameEn(k))}`)}"${catSub(k) ? ` title="${esc(catSub(k))}"` : ""}><span class="tt-num">${i + 1}</span>${ic(c.icon)}
+            <div class="tt-what"><b>${esc(stepName(k))}</b>${warn ? `<span class="tt-stepwarn">${esc(warn)}</span>` : ""}</div>
             ${c.ap ? `<span class="tt-pill tt-ye">${tc("移动文件", "Moves files")}</span>` : c.saves || c.heavy || c.locks ? `<span class="tt-pill${c.saves ? " tt-ye" : " tt-or"}">${c.saves ? tc("可能保存", "May save") : c.locks ? tc("锁定 Stash", "Locks Stash") : tc("重", "Heavy")}</span>` : "<span></span>"}<span class="tt-est">${esc(fmtEst(estimate(k, S.lib, S.data.history)))}</span>
             <span class="tt-qacts"><button class="tt-ib" data-a="sup" data-i="${i}" aria-label="${tc("上移", "Move up")}" ${i ? "" : "disabled"}>${ic("up")}</button><button class="tt-ib" data-a="sdown" data-i="${i}" aria-label="${tc("下移", "Move down")}" ${i < r.steps.length - 1 ? "" : "disabled"}>${ic("down")}</button>
-            <button class="tt-ib re" data-a="sdel" data-i="${i}" aria-label="${tc(`取出 ${esc(c.name)}`, `Take out ${esc(c.name)}`)}">${ic("x")}</button></span>
+            <button class="tt-ib re" data-a="sdel" data-i="${i}" aria-label="${tc(`取出 ${esc(stepName(k))}`, `Take out ${esc(stepNameEn(k))}`)}">${ic("x")}</button></span>
             ${k === "scan" ? scanStepHtml(r) : ""}</div>`; }).join("") : `<div class="tt-none">${tc("还没有步骤：在下面添加一个。", "No steps yet: add one below.")}</div>`}</div></div>
       <div class="tt-field"><div class="tt-addrow"><button class="tt-btn tt-sm" data-a="addmenu" aria-expanded="${!!S.sheet.menu}">${ic("plus", "width:12px;height:12px")}${tc("添加步骤", "Add a step")}</button><span class="tt-muted">${tc("只添加或读取的步骤；标记「可能保存」的会保存匹配结果。", "Steps that add or read; one marked May save can save matches.")}</span></div>
         ${S.sheet.menu ? `<div class="tt-menu"><div class="tt-two"><div role="group" aria-label="${tc("Stash 的步骤", "Stash's steps")}"><div class="tt-mh" aria-hidden="true">Stash</div>${stash.map(mi).join("")}</div>
