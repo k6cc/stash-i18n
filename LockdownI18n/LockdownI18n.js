@@ -63,10 +63,10 @@
 
   const PLUGIN_ID = "LockdownI18n";
   // the manifest's version; validate.sh checks they agree
-  const PLUGIN_VERSION = "2.27.7-1";
+  const PLUGIN_VERSION = "2.33.1-1";
   // the suite's shared runtime (2.23.0, MAINTENANCE §4.12): GraphQL with a
-  // timeout, typing, the keyboard owner and "ago". Not its toast (ldToast
-  // stays at the top, under the bar: see there) nor its route signal (the
+  // timeout, typing, the keyboard owner and "ago"; since 2.27.8 its toast too
+  // (ldToast draws through RT.toast: see there). Not its route signal (the
   // history patch below has to check a route before the page renders)
   const RT = suiteRuntime({ id: PLUGIN_ID });
   const DATA_KEYS = ["history", "stats", "active", "presets", "pics", "learn"];   // in Suite Data's store when it is installed (pics: 2.9; learn: 2.26.0)
@@ -645,6 +645,12 @@
     // 2.2 (user feedback): no heat; fresh scenes are, if anything, easier
     { k: "fresh", name: tc("仅未看过", "Unwatched only"), heat: [0], noHeat: true, ranks: [tc("从未播放过的场景", "Never-played scenes")],
       text: tc("只打开你从未播放过的场景。", "Only scenes you've never played open.") },
+    // 2.32.0 (user: "an option to tick and then it would first bring the
+    // unwatched scenes in roulette mode"): Roulette deals the never-played
+    // scenes first, then the rest; nothing is shut out (Unwatched only does
+    // that, so turning one on turns the other off)
+    { k: "first", name: tc("未看过优先", "Unwatched first"), heat: [0], noHeat: true, with: "roulette", not: "fresh", ranks: [tc("从未播放过的优先", "Never-played scenes first")],
+      text: tc("配合轮盘时，先发你从未播放过的场景；它们都出过之后，其余照常发。不会有场景被排除在外。", "With Roulette, the scenes you've never played are dealt first; once they've all come up, the rest are dealt as usual. Nothing is left out.") },
     // 2.3 (forum): watched time, not time locked (a break ran it down), and
     // an O before it starts the wait over (that part was not done yet)
     { k: "slow", name: tc("慢热", "Slow burn"), goal: "finish", heat: [1, 2, 3], ranks: [tc("看满 10 分钟后 O 才计数", "O's count after 10 min watched"), tc("看满 20 分钟后", "after 20 min watched"), tc("看满 30 分钟后", "after 30 min watched")],
@@ -719,10 +725,10 @@
   // Goon mode's own choices (Intiface Sync's G2_JOURNEYS / G2_JPACES ids); the setup
   // offers them, Lockdown passes them to goon.start. TOY_STYLES: what runs saved
   // before Journeys hold (2.22): their names for the history, and their Journey.
-  const toyJourneys = () => [["slowburn", tc("慢燃", "Slow Burn")], ["tides", tc("潮汐", "Tides")], ["denial", tc("克制", "Denial")], ["storm", tc("风暴", "Storm")]];
+  const toyJourneys = () => [["slowburn", tc("慢燃", "Slow Burn")], ["tides", tc("潮汐", "Tides")], ["denial", tc("克制", "Denial")], ["storm", tc("风暴", "Storm")], ["lowtide", tc("低潮", "Low Tide")]];   // 2.28.1: Low Tide (Funscript Toolkit 1.100)
   const TOY_LENGTHS = [15, 30, 45, 60];   // 2.27.4: 45 (Funscript Toolkit 1.77; an older one plays its default)
   const TOY_STYLE_JOURNEY = { climb: "slowburn", waves: "tides", rhythm: "tides", tease: "denial", coaster: "storm", endurance: "slowburn" };
-  const TOY_JOURNEY_STYLE = { slowburn: "climb", tides: "waves", denial: "tease", storm: "coaster" };   // an older Funscript Toolkit's
+  const TOY_JOURNEY_STYLE = { slowburn: "climb", tides: "waves", denial: "tease", storm: "coaster", lowtide: "waves" };   // an older Funscript Toolkit's
   const BLIND_NEEDS = tc("需要 Funscript Toolkit 1.67", "needs Funscript Toolkit 1.67");
   const toyStyles = () => [["climb", tc("稳步攀升", "Steady climb")], ["waves", tc("波浪", "Waves")], ["rhythm", tc("节奏", "Rhythm")], ["tease", tc("撩拨", "Tease")], ["coaster", tc("过山车", "Rollercoaster")], ["endurance", tc("耐力", "Endurance")]];
   const toyPaces = () => [["slow", tc("慢", "Slow")], ["normal", tc("常规", "Normal")], ["fast", tc("快", "Fast")]];
@@ -747,17 +753,50 @@
   // and the 250 ms loop once no such run is on). Blind seeking (2.1-2.12.1)
   // relied on its body class alone.
   const PREVIEW_SEL = ".video-js .vjs-vtt-thumbnail-display, .scrubber-wrapper";
+  // 2.27.8 (plan 2026-12-05, 3.4): returns how many it found (hidden, or
+  // given back), so a page with no run stops asking once there are none
   function previewGuardIn(doc, on) {
-    if (!doc || typeof doc.querySelectorAll !== "function") return;
+    if (!doc || typeof doc.querySelectorAll !== "function") return 0;
+    let n = 0;
     if (on) {
       for (const el of doc.querySelectorAll(PREVIEW_SEL)) {
+        n++;
         if (el.dataset.ldHid === "1" && el.style.getPropertyPriority("display") === "important") continue;
         el.dataset.ldHid = "1";
         el.style.setProperty("display", "none", "important");
       }
     } else {
-      for (const el of doc.querySelectorAll("[data-ld-hid]")) { el.style.removeProperty("display"); delete el.dataset.ldHid; }
+      for (const el of doc.querySelectorAll("[data-ld-hid]")) { n++; el.style.removeProperty("display"); delete el.dataset.ldHid; }
     }
+    return n;
+  }
+  // 2.27.8 (plan 2026-12-05, 3.4): how often the loop at the end of this
+  // file runs. A run needs 250 ms (routes, the player, the bar's clock); a
+  // page with no run only keeps the nav entry and looks for a lock started
+  // elsewhere, which sync does once a minute anyway.
+  const LOOP_MS = 250, LOOP_IDLE_MS = 2000;
+  function loopMs(locked) { return locked ? LOOP_MS : LOOP_IDLE_MS; }
+  // One interval, set again only when the pace changes: `pace(locked)`.
+  // While a run is on it is the same setInterval(run, 250) as before 2.27.8.
+  function loopPacer(run, set, clear) {
+    let timer = null, every = 0;
+    return (locked) => {
+      const ms = loopMs(locked);
+      if (ms === every) return every;
+      if (timer !== null) clear(timer);
+      every = ms;
+      timer = set(run, ms);
+      return every;
+    };
+  }
+  // With no run on, the previews are looked for only while the last look
+  // found some to give back (`left`); a run always looks.
+  function previewLook(locked, left) { return !!locked || !!left; }
+  // 2.27.8 (plan 2026-12-05, 4.4): the suite's toast sits under Stash's menu
+  // bar when that is at the top; where it is not (some phone layouts) it
+  // would lie on the run's bar. Pure: the stack's top under the bar.
+  function toastTopUnderBar(top, barBottom) {
+    return barBottom > 0 && top < barBottom + 10 ? Math.round(barBottom + 10) : top;
   }
 
   // 2.13.0: this browser's stored setup and last setup carry Toy in
@@ -919,6 +958,7 @@
   function rulesOf(setup) {
     const c = setup.conds || {};
     return { skips: SKIPS_AT[c.skip || 0], speed: !!c.speed, random: !!c.roulette, fresh: !!c.fresh,
+             ...(c.first && c.roulette && !c.fresh ? { first: true } : {}),
              minMs: setup.goal === "finish" ? SLOW_MIN[c.slow || 0] * 60000 : 0,
              stay: !!c.stay, one: setup.goal === "timer" && !!c.one,
              ...(setup.goal === "edge" && c.toy ? { toy: true } : {}),
@@ -979,6 +1019,7 @@
     if (r.blind) out.push(tc("盲拖进度条（已停用）", "blind seeking (retired)"));   // 2.12.2: only runs from before it was removed
     if (r.eyes) out.push(tc("盯着画面", "eyes on screen"));
     if (r.fresh) out.push(tc("仅未看过", "unwatched only"));
+    if (r.first) out.push(tc("未看过优先", "unwatched first"));   // 2.32.0
     if ((goal || {}).type === "finish" && r.minMs) out.push(tc(`看满 ${fmtMinutes(r.minMs / 60000)} 后 O 才计数`, `O's count after ${fmtMinutes(r.minMs / 60000)} watched`));
     if (r.one) out.push(tc("单一场景循环", "one scene on repeat"));
     if ((goal || {}).type === "edge" && goal.slip && goal.slip !== "third") out.push(goal.slip === "reset" ? tc("一次 O 从头开始", "an O starts it over")
@@ -1032,6 +1073,17 @@
   const SKIP_COST = 5;
   const PIC_MS = 3000;                 // 2.9: a picture counts once it has been on screen this long
   const PICS_MAX = 100;                // and a run counts at most this many
+  // 2.31.0 (user: "the ration of watched time to locked time is important.
+  // so 1 hour run watch time with 2 hour lock time is better than one with 4
+  // hour locked time"): the score is multiplied by 0.5 + 0.6 x watched/locked
+  // (0.5 to 1.1; half watched x0.8, a quarter x0.65). Every run is scored
+  // with it, past ones too (the user's choice); one without both times x1.
+  function focusOf(e) {
+    const m = Number(e && e.ms) || 0, w = Math.max(0, Number(e && e.watchedMs) || 0);
+    if (!(m > 0)) return { r: null, mult: 1 };
+    const r = Math.min(1, w / m);
+    return { r, mult: Math.round((0.5 + 0.6 * r) * 100) / 100 };
+  }
   function scoreOf(e) {
     if (!e || e.result !== "done" || !(e.v >= 3)) return null;
     const g = e.goal || {};
@@ -1067,8 +1119,9 @@
     const picc = Math.max(0, Math.floor(Number(e.picPts) || 0));
     // 2.27.0: the Lock in card (a reward only, before heat)
     const lockin = Math.max(0, Math.floor(Number(e.lockPts) || 0));
-    return { watched, skips, slips, overtime, past, pics, out, heat, mult, nov, away, holds, tagm, stays, race, skipc, picc, lockin,
-             total: Math.max(0, Math.round((watched + skips + slips + overtime + past + pics + out + away + holds + tagm + stays + race + skipc + picc + lockin) * mult * (1 + nov))) };
+    const fo = focusOf(e);   // 2.31.0
+    return { watched, skips, slips, overtime, past, pics, out, heat, mult, nov, away, holds, tagm, stays, race, skipc, picc, lockin, focus: fo.mult, focusR: fo.r,
+             total: Math.max(0, Math.round((watched + skips + slips + overtime + past + pics + out + away + holds + tagm + stays + race + skipc + picc + lockin) * mult * fo.mult * (1 + nov))) };
   }
 
   // ── 2.16: cards in hand (user, in an interview: hold cards "should be out
@@ -1087,7 +1140,11 @@
   // { k, from } (playing one), passed, failed, pts, rev }.
   const CARD_TAGS_MAX = 4, CARD_RECHARGE_MS = 10 * 60000;
   const SKIP_CARD_EVERY_MS = 10 * 60000, SKIP_CARD_MAX = 3, SKIP_CARD_PTS = 15;   // 2.20
-  const HOLD_EVERY_MS = 10 * 60000, HOLD_LASTS_MS = 10 * 60000, HOLD_HAND = 2;
+  // 2.31.0 (user: "do only 1", stop losing cards): a card lasted exactly
+  // until the next deal (10 and 10), so the hand never held two and half the
+  // cards ran out unplayed. A card now lasts two deals; a full hand gives up
+  // the one closest to running out for the new one.
+  const HOLD_EVERY_MS = 10 * 60000, HOLD_LASTS_MS = 20 * 60000, HOLD_HAND = 2;
   const HOLD_KINDS = {
     eyes: { get name() { return tc("盯着画面", "Eyes on screen"); }, ms: 2 * 60000, pts: 30, get text() { return tc("连续播放 2 分钟，期间不切换标签页或应用", "2 minutes of playing without switching tabs or apps"); } },
     // 2.27.4 (user: "add 5 min version on eyes on screen"): the same hold for
@@ -1102,15 +1159,27 @@
     // only loses the card, nothing is taken off; the scene ending plays it
     // again (the "ended" listener) rather than Roulette's next.
     stay5: { name: "Stay 5", ms: 5 * 60000, pts: 40, stay: true, text: "5 minutes of playing on this scene; opening another scene loses it" },
-    stay10: { name: "Stay 10", ms: 10 * 60000, pts: 100, stay: true, text: "10 minutes of playing on this scene; opening another scene loses it" },
+    stay10: { name: "Stay 10 (level 3)", ms: 10 * 60000, pts: 100, stay: true, lv: 3, text: "10 minutes of playing on this scene; opening another scene loses it" },
+    // 2.31.0 (user: "make stay cards leveled so lvl 1 - is 4 min 2 is 8 min
+    // and 3 is 10 min and it should level up only when lvl 1 is used"): the
+    // deal brings the level the hand is at (`sv`, 1 to start); keeping one
+    // puts the hand a level up (3 at most), breaking one back to 1, one that
+    // runs out unplayed changes nothing. Stay 10 is level 3; Stay 5 is only
+    // in hands and runs from before.
+    stay4: { name: "Stay 4 (level 1)", ms: 4 * 60000, pts: 30, stay: true, lv: 1, text: "4 minutes of playing on this scene; opening another scene loses it" },
+    stay8: { name: "Stay 8 (level 2)", ms: 8 * 60000, pts: 70, stay: true, lv: 2, text: "8 minutes of playing on this scene; opening another scene loses it" },
     // 2.26.0: Pictures cards. Played, they open the run's pictures in
     // Slideshow; the card's time is Slideshow's own playing time (it
     // announces only time on screen, not paused or away: `pms` on the hold),
     // not watched time. Closing the slideshow before the time is up loses the
     // card, nothing taken off (as Stay cards since 2.20). 15 a minute, as
     // Eyes on screen; kept in `picPts`, apart from the holds' points.
-    pics2: { name: "Pictures 2", ms: 2 * 60000, pts: 30, pics: true, text: "2 minutes of the run's pictures in Slideshow; closing it before then loses the card" },
+    pics2: { name: "Pictures 2 (level 1)", ms: 2 * 60000, pts: 30, pics: true, lv: 1, text: "2 minutes of the run's pictures in Slideshow; closing it before then loses the card" },
     pics5: { name: "Pictures 5", ms: 5 * 60000, pts: 75, pics: true, text: "5 minutes of the run's pictures in Slideshow; closing it before then loses the card" },
+    // 2.31.0 (user: "for pictures introduce 2 lvls one current amount the
+    // other double ... first give lvl 1 and then after wards it's random"):
+    // Pictures 2 is level 1, Pictures 4 level 2; Pictures 5 only from before
+    pics4: { name: "Pictures 4 (level 2)", ms: 4 * 60000, pts: 60, pics: true, lv: 2, text: "4 minutes of the run's pictures in Slideshow; closing it before then loses the card" },
   };
   // The deal picks one of these by the hand's seed and the deal's number,
   // so every device deals the same card. A run where another scene can't
@@ -1127,7 +1196,30 @@
     if (!stays && !pics) return eyes;
     if (pics && u % 4 === 0) return (u >>> 2) % 2 ? "pics5" : "pics2";
     const k = stays ? HOLD_DEAL[u % HOLD_DEAL.length] : "eyes";
-    return k === "eyes" ? eyes : k;
+    // 2.30.0 (user: "bring more 5 min stays than 10 mins in general maybe 60
+    // percent 5 min 40 percent 10 min"): a Stay deal is Stay 5 six times in ten
+    if (k !== "eyes") return (u >>> 7) % 10 < 6 ? "stay5" : "stay10";
+    return eyes;
+  }
+  // 2.30.0 (user: "when you bring a 10 min card of any card. the next would
+  // be the shorter one of that type"): each long card's short one, and its
+  // family; the hand keeps whether a family's last deal was long (`lg`)
+  const HOLD_SHORT = { stay10: "stay5", eyes5: "eyes", pics5: "pics2" };
+  const holdFamily = (k) => (HOLD_KINDS[k] && HOLD_KINDS[k].stay ? "stay" : HOLD_KINDS[k] && HOLD_KINDS[k].pics ? "pics" : "eyes");
+  const STAY_LADDER = ["stay4", "stay8", "stay10"];
+  const stayLevel = (h) => Math.max(1, Math.min(STAY_LADDER.length, Math.floor(Number(h && h.sv) || 1)));
+  // the level a kept Stay card puts the hand at (one from before counts as level 1)
+  const stayAfterKeep = (h, k) => Math.min(STAY_LADDER.length, Math.max(stayLevel(h), ((HOLD_KINDS[k] && HOLD_KINDS[k].lv) || 1) + 1));
+  // 2.31.0: what a deal brings, by family: Stay its level, Pictures level 1
+  // the first time and then either, Eyes on screen as 2.30.0 (short after long)
+  function levelDeal(h, k) {
+    if (HOLD_KINDS[k] && HOLD_KINDS[k].stay) return { k: STAY_LADDER[stayLevel(h) - 1] };
+    if (HOLD_KINDS[k] && HOLD_KINDS[k].pics) return { k: !(h && h.pd) || k === "pics2" ? "pics2" : "pics4" };
+    return null;
+  }
+  function shortAfterLong(lg, k) {
+    const fam = holdFamily(k), kind = HOLD_SHORT[k] && lg && lg[fam] ? HOLD_SHORT[k] : k;
+    return { k: kind, lg: { ...(lg || {}), [fam]: !!HOLD_SHORT[kind] } };
   }
   // How far a hold being played is: watched time since it was played, or a
   // Pictures card's own slideshow time
@@ -1141,8 +1233,8 @@
   // minutes (RACE_GRACE_MS for the check's own delay), wins it. A Timer
   // run goes on; in Finish and Edge the O usually ends the run, with the
   // bonus in it. `hand.race`: { st: "held" | "on" | "won" | "lost", from,
-  // until, ms (how long it took) }.
-  const RACE_MS = 3 * 60000, RACE_WIN = 100, RACE_LOSE = 50, RACE_GRACE_MS = 20000, RACE_FINISH_AFTER_MS = 15 * 60000;
+  // until, ms (how long it took) }. 2.28.1 (user): 5 minutes, not 3.
+  const RACE_MS = 5 * 60000, RACE_WIN = 100, RACE_LOSE = 50, RACE_GRACE_MS = 20000, RACE_FINISH_AFTER_MS = 15 * 60000;
   function raceDue(L, now) {
     if (!L || !L.goal) return false;
     const g = L.goal, w = L.watchedMs || 0;
@@ -1234,6 +1326,55 @@
     return mine.some((x) => String(x.id) !== String(notId)) ? { pool: mine, out: false } : { pool: all || [], out: true };
   }
   const lockInText = (x) => (!x ? "" : tc(`${x.name || "?"}，${x.st === "broke" ? `在被破前 ${fmtMinutes(Math.round((x.ms || 0) / 60000))}` : `守住，${fmtMinutes(Math.round((x.ms || 0) / 60000))}`}`, `${x.name || "?"}, ${x.st === "broke" ? `broken after ${fmtMinutes(Math.round((x.ms || 0) / 60000))}` : `kept, ${fmtMinutes(Math.round((x.ms || 0) / 60000))}`}`));
+  // ── 2.28.0: the toys a run was played with ──
+  // User (2026-12-08): "record the device name during lockdown (for example
+  // handy or gush 2) ... in the history and leader board to later filter
+  // those". Funscript Toolkit 1.99's window.IntifaceSync.devices() says what
+  // is connected now; while the run's scene or pictures count as watched on
+  // a tab, what it says joins the run (`L.dev`, [{ n, k }], at most DEV_MAX,
+  // only growing; mergeLock joins two devices' lists). The entry and the
+  // leaderboard's run keep it as `dev`. No toy connected: no `dev`.
+  const DEV_MAX = 4, DEV_EVERY_MS = 5000, DEV_KINDS = ["vibe", "stroker", "both"];
+  // a kind for a name that came without one (a stroker by its usual names)
+  function devGuess(n) { return /handy|stroker|launch|keon|osr|sr6/i.test(String(n || "")) ? "stroker" : "vibe"; }
+  function devClean(list) {
+    const out = [];
+    for (const d of Array.isArray(list) ? list : []) {
+      const n = d && typeof d.n === "string" ? d.n.trim().slice(0, 60) : "";
+      if (!n || out.some((x) => x.n === n)) continue;
+      out.push({ n, k: DEV_KINDS.includes(d.k) ? d.k : devGuess(n) });
+      if (out.length >= DEV_MAX) break;
+    }
+    return out;
+  }
+  const devAdd = (have, seen) => devClean([...(Array.isArray(have) ? have : []), ...(Array.isArray(seen) ? seen : [])]);
+  const devNames = (e) => devClean(e && e.dev).map((d) => d.n);
+  // "Gush 2" for "Lovense Gush 2" on a chip; the title keeps the whole name
+  const devShort = (n) => String(n || "").replace(/^(Lovense|We-Vibe|Kiiroo|Satisfyer|Svakom|Magic Motion)\s+(?=\S)/i, "");
+  // History's and the board's toy filter: "" any, "none" no toy, else a name
+  const devMatch = (e, dev) => !dev || (dev === "none" ? !devNames(e).length : devNames(e).includes(dev));
+  // The toys of some runs, most used first: [{ n, k, count }]
+  function devCounts(entries) {
+    const m = new Map();
+    for (const e of entries || []) for (const d of devClean(e && e.dev)) { const x = m.get(d.n) || { ...d, count: 0 }; x.count++; m.set(d.n, x); }
+    return [...m.values()].sort((a, b) => b.count - a.count || a.n.localeCompare(b.n));
+  }
+  // A toy's icon in magenta (Toy in charge's colour): a vibrator's body with
+  // its buzz, a stroker's base and sleeve. A function: the test hook returns
+  // before the icon consts.
+  function devIcon(k) {
+    const l = (d) => `<svg class="ld-ico ld-devico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+    const vibe = l('<rect x="5.5" y="2.5" width="5" height="11" rx="2.5"/><path d="M2.8 6v4M13.2 6v4"/>');
+    const strk = l('<rect x="3.5" y="9.5" width="9" height="4" rx="1"/><path d="M6.2 9.5V2.5h3.6v7"/>');
+    return k === "stroker" ? strk : k === "both" ? strk + vibe : vibe;
+  }
+  // The icons after a run's name, the names on hover; "" with none
+  function devHtml(e) {
+    const ds = devClean(e && e.dev);
+    if (!ds.length) return "";
+    const names = ds.map((d) => d.n).join(", ");
+    return `<span class="ld-hdev" title="${tc(`与 ${escapeHtml(names)} 一起播放`, `Played with ${escapeHtml(names)}`)}" aria-label="${tc(`与 ${escapeHtml(names)} 一起播放`, `Played with ${escapeHtml(names)}`)}">${ds.map((d) => devIcon(d.k)).join("")}</span>`;
+  }
 
   // ── 2.27.0: watched time per performer ──
   // During a run (`L.pw`, from newLock: a lock without it records nothing),
@@ -1326,7 +1467,7 @@
     if (h.hold && HOLD_KINDS[h.hold.k] && holdSpent(h.hold, w) >= HOLD_KINDS[h.hold.k].ms) {
       const k = h.hold.k;
       edit(); h.hold = null; h.passed += 1;
-      if (HOLD_KINDS[k].stay) { h.stayPts = (h.stayPts || 0) + HOLD_KINDS[k].pts; h.stayKept = (h.stayKept || 0) + 1; }
+      if (HOLD_KINDS[k].stay) { h.stayPts = (h.stayPts || 0) + HOLD_KINDS[k].pts; h.stayKept = (h.stayKept || 0) + 1; h.sv = stayAfterKeep(h, k); }   // 2.31.0
       else if (HOLD_KINDS[k].pics) { h.picPts = (h.picPts || 0) + HOLD_KINDS[k].pts; h.picKept = (h.picKept || 0) + 1; }   // 2.26.0
       else h.pts += HOLD_KINDS[k].pts;
       events.push({ t: "passed", k });
@@ -1336,14 +1477,27 @@
     const due = Math.floor(Math.max(0, w) / HOLD_EVERY_MS);
     if (due > h.dealt) {
       edit();
-      // a full hand lets the deal go by (the next comes 10 minutes later)
-      if (h.holds.length < HOLD_HAND) {
+      // 2.31.0: a full hand gives up the card closest to running out (it
+      // let the deal go by before)
+      if (h.holds.length >= HOLD_HAND) {
+        let i = 0;
+        h.holds.forEach((c, j) => { if (c.until < h.holds[i].until) i = j; });
+        events.push({ t: "expired", k: h.holds[i].k });
+        h.holds.splice(i, 1);
+      }
+      {
         let k = dealKind(h.seed, due, !!(o && o.stays), !!h.pk);
         // 2.27.4 (user: "the pictures card never comes in the last 2 runs"):
         // one deal in four left whole runs without one (both had them on), so
         // a hand that can have them gets one by its second deal at the latest
         // (`pd`: Pictures cards dealt)
         if (h.pk && !h.pd && due >= 2 && !HOLD_KINDS[k].pics) k = dealKind(h.seed, due, false, false) === "eyes5" ? "pics5" : "pics2";
+        const lvd = levelDeal(h, k);   // 2.31.0
+        if (lvd) k = lvd.k;
+        else {
+          const sl = shortAfterLong(h.lg, k);   // 2.30.0
+          k = sl.k; h.lg = sl.lg;
+        }
         if (HOLD_KINDS[k].pics) h.pd = (h.pd || 0) + 1;
         h.holds.push({ k, until: due * HOLD_EVERY_MS + HOLD_LASTS_MS }); events.push({ t: "dealt", k });
       }
@@ -1380,7 +1534,7 @@
   function handBreakHold(hand) {
     if (!hand || !hand.hold) return hand;
     const k = HOLD_KINDS[hand.hold.k], out = { ...hand, hold: null, failed: (hand.failed || 0) + 1, rev: (hand.rev || 0) + 1 };
-    if (k && k.stay) out.stayBroke = (hand.stayBroke || 0) + 1;
+    if (k && k.stay) { out.stayBroke = (hand.stayBroke || 0) + 1; out.sv = 1; }   // 2.31.0: back to level 1
     if (k && k.pics) out.picLost = (hand.picLost || 0) + 1;   // 2.26.0
     return out;
   }
@@ -1442,6 +1596,45 @@
     return { hand: h, got };
   }
   const tagReadyIn = (t, w) => Math.max(0, (t && t.at ? t.at : 0) - w);
+  // ── 2.29.0: the Wild card ──
+  // User (2026-12-08): "a new card type call it Wild card. Wild card can open
+  // a scene that is not in your locked scope ... a scene that has 8 or higher
+  // rating (8/10) the wild card can recharge like tag cards do". In every
+  // hand of a scene run from the start (not One scene), ready at once and back
+  // CARD_RECHARGE_MS of watching after each play. `hand.wild`: { at (ready at,
+  // watched ms), scene (the one it opened last: let through, and it does not
+  // break a lock-in), ids (the ones it opened, the last WILD_KEEP: their O's
+  // count), o ({ id: O's when opened}, the baseline), n (plays) }. No points of
+  // its own; its watching counts as the run's.
+  const WILD_MIN_RATING = 80, WILD_KEEP = 20;
+  const wildReadyIn = (hand, w) => (hand && hand.wild ? Math.max(0, (hand.wild.at || 0) - w) : Infinity);
+  function handPlayWild(hand, w, scene, o) {
+    if (!hand || !hand.wild || !scene || wildReadyIn(hand, w) > 0) return null;
+    const x = hand.wild, id = String(scene), ids = (Array.isArray(x.ids) ? x.ids : []).filter((v) => v !== id).concat(id).slice(-WILD_KEEP);
+    const ob = {};
+    for (const k of ids) if (x.o && x.o[k] != null) ob[k] = x.o[k];
+    if (ob[id] == null) ob[id] = Math.max(0, Number(o) || 0);
+    return { ...hand, wild: { at: w + CARD_RECHARGE_MS, scene: id, ids, o: ob, n: (x.n || 0) + 1 }, rev: (hand.rev || 0) + 1 };
+  }
+  const wildScene = (L) => (L && L.hand && L.hand.wild && L.hand.wild.scene ? String(L.hand.wild.scene) : null);
+  const wildIds = (L) => (L && L.hand && L.hand.wild && Array.isArray(L.hand.wild.ids) ? L.hand.wild.ids.map(String) : []);
+  // The scenes a Wild card can open: rated 8 or more, not in the run, not the
+  // one on screen; the ones it has not opened yet first
+  function wildPool(rated, inRun, here, opened) {
+    const no = new Set((inRun || []).map(String)), was = new Set((opened || []).map(String));
+    const all = (rated || []).filter((x) => x && x.id != null && !no.has(String(x.id)) && String(x.id) !== String(here || ""));
+    const fresh = all.filter((x) => !was.has(String(x.id)));
+    return fresh.length ? fresh : all;
+  }
+  // Two copies of the card: the later play wins, the scenes opened joined
+  function mergeWild(a, b) {
+    if (!a || !b) return a || b || undefined;
+    const w = (b.at || 0) > (a.at || 0) ? b : a, v = w === a ? b : a;
+    const ids = [...new Set([...(v.ids || []), ...(w.ids || [])].map(String))].slice(-WILD_KEEP);
+    const o = {};
+    for (const k of ids) { const x = (w.o || {})[k] != null ? w.o[k] : (v.o || {})[k]; if (x != null) o[k] = x; }
+    return { ...w, ids, o, n: Math.max(w.n || 0, v.n || 0) };
+  }
   // Ready cards, for the bar's badge.
   const SOON_MS = 2 * 60000;
   const minTxt = (ms) => tc(`${Math.max(1, Math.ceil(ms / 60000))} 分钟`, `${Math.max(1, Math.ceil(ms / 60000))} min`);
@@ -1473,13 +1666,18 @@
       const left = tagReadyIn(t, w);
       out.push(left ? { g: "tag", wait: true, f: clamp(1 - left / CARD_RECHARGE_MS), tip: tc(`${t.name}：${minTxt(left)} 后恢复`, `${t.name}: back in ${minTxt(left)}`) } : { g: "tag", on: true, tip: tc(`${t.name}：可以打出`, `${t.name}: ready to play`) });
     }
+    // 2.29.0
+    if (hand.wild) {
+      const left = wildReadyIn(hand, w);
+      out.push(left ? { g: "wild", wait: true, f: clamp(1 - left / CARD_RECHARGE_MS), tip: tc(`万能牌：${minTxt(left)} 后恢复`, `Wild card: back in ${minTxt(left)}`) } : { g: "wild", on: true, tip: tc("万能牌：可以打出", "Wild card: ready to play") });
+    }
     return out;
   }
   // The slots in words, for the button's name and tooltip: "1 running, 2 hold cards, 1 skip card, 2 tag cards ready"
   function handWords(slots) {
     const n = (f) => slots.filter(f).length, on = (g) => n((s) => s.g === g && s.on && !s.live);
     const parts = [n((s) => s.live) ? tc(`${n((s) => s.live)} 张进行中`, `${n((s) => s.live)} running`) : "", on("race") ? tc("竞赛牌", "the Race card") : "", on("lockin") ? tc("锁定牌", "the Lock in card") : "", on("hold")? tc(`${on("hold")} 张坚持牌`, plural(on("hold"), "hold card", "hold cards")) : "",
-      on("skip") ? tc(`${on("skip")} 张跳过牌`, plural(on("skip"), "skip card", "skip cards")) : "", on("tag") ? tc(`${on("tag")} 张标签牌可用`, `${plural(on("tag"), "tag card", "tag cards")} ready`) : ""].filter(Boolean);
+      on("skip") ? tc(`${on("skip")} 张跳过牌`, plural(on("skip"), "skip card", "skip cards")) : "", on("tag") ? tc(`${on("tag")} 张标签牌可用`, `${plural(on("tag"), "tag card", "tag cards")} ready`) : "", on("wild") ? tc("万能牌", "the Wild card") : ""].filter(Boolean);
     return parts.length ? parts.join(tc("、", ", ")) : tc("还没有牌", "No cards yet");
   }
   // The newest card of a kind wears `fresh` until the cards are opened or `until[g]` passes
@@ -1487,7 +1685,7 @@
     return slots.map((s, i) => ({ ...s, fresh: !!s.on && !s.live && (until[s.g] || 0) > now && !slots.slice(i + 1).some((x) => x.g === s.g && x.on && !x.live) }));
   }
   const handReady = (hand, w) => (hand ? hand.holds.length + hand.tags.filter((t) => !tagReadyIn(t, w)).length + (hand.race && hand.race.st === "held" ? 1 : 0) +
-    (hand.lk && hand.lk.st === "held" ? 1 : 0) : 0);
+    (hand.lk && hand.lk.st === "held" ? 1 : 0) + (hand.wild && !wildReadyIn(hand, w) ? 1 : 0) : 0);
 
   // ── 2.17: the new layout's pure parts (setup steps, run page, bar) ──
   // A tag's picture: Stash adds `default=true` to the URL of the placeholder
@@ -1925,7 +2123,9 @@
       let sum = 0;
       d = 0;
       for (const r of x) {
-        const id = String(r.id), c = r.o || 0, b = L.oBase[id];
+        // 2.29.0: a Wild card's scene has its O's from when it was opened
+        const wo = L.hand && L.hand.wild && L.hand.wild.o;
+        const id = String(r.id), c = r.o || 0, b = L.oBase[id] !== undefined ? L.oBase[id] : wo && wo[id] != null ? wo[id] : undefined;
         if (b !== undefined) { if (c > b) d += c - b; }
         // an image run has no record of what was opened: an image with its
         // first O counts (an image tagged in mid-run with O's on it would too)
@@ -2457,6 +2657,7 @@
       const used = Math.max(0, (other.skUsed || 0) - (base.skUsed || 0)), dealt = Math.max(0, (other.sdealt || 0) - (base.sdealt || 0));
       h.sk = Math.max(0, Math.min(SKIP_CARD_MAX, (base.sk || 0) + dealt - used));
     }
+    if (base.wild || other.wild) h.wild = mergeWild(base.wild, other.wild);   // 2.29.0
     if (Array.isArray(base.tags) && Array.isArray(other.tags)) {
       const at = new Map(other.tags.filter(Boolean).map((t) => [t.id, t.at || 0]));
       h.tags = base.tags.map((t) => (t && (at.get(t.id) || 0) > (t.at || 0) ? { ...t, at: at.get(t.id) } : t));
@@ -2514,6 +2715,8 @@
     if (remote.graced || local.graced) out.graced = Math.max(remote.graced || 0, local.graced || 0);
     // 2.27.0: watched time per performer only grows, per performer
     if (remote.pw || local.pw) out.pw = pwMerge(remote.pw, local.pw);
+    // 2.28.0: the toys seen, from both copies
+    if (remote.dev || local.dev) out.dev = devAdd(remote.dev, local.dev);
     if ((remote.slips || 0) > (local.slips || 0)) { if (remote.lastSlip) out.lastSlip = remote.lastSlip; else delete out.lastSlip; }
     // 2.13.0: Eyes on screen's look-aways only grow (the playing device counts them)
     if (remote.away || local.away) out.away = { n: Math.max((remote.away && remote.away.n) || 0, (local.away && local.away.n) || 0),
@@ -2646,6 +2849,8 @@
                              ...setOf(e),
                              // 2.12: Same setup again brings Toy in charge back with its settings
                              ...(e.toy ? { toy: e.toy } : {}),
+                             // 2.28.0: the toys, for the board's filter
+                             ...(devClean(e.dev).length ? { dev: devClean(e.dev) } : {}),
                              // 2.13.0: Eyes on screen's deduction, for rescoring and the breakdown
                              ...(e.away ? { away: e.away } : {}),
                              // 2.16: hold points, for rescoring
@@ -2886,11 +3091,11 @@
 
   // The full view's filters: "all", a result ("done" | "gaveup") or a way
   // out ("finish" | "timer" | "edge"), and a name.
-  function filterEntries(entries, filter, q) {
+  function filterEntries(entries, filter, q, dev) {
     const term = String(q || "").trim().toLowerCase();
     const f = filter || "all";
     return (entries || []).filter((e) => isEntry(e) &&
-      (f === "all" || e.result === f || goalType(e) === f) &&
+      (f === "all" || e.result === f || goalType(e) === f) && devMatch(e, dev) &&
       (!term || String(e.name || "").toLowerCase().includes(term)));
   }
 
@@ -2919,6 +3124,7 @@
     if (e.race) out.push(e.race.st === "won" ? tc(`竞赛 ${fmtClock(e.race.ms || 0)} 内完成`, `won the Race in ${fmtClock(e.race.ms || 0)}`) : tc("竞赛失败", "lost the Race"));
     // 2.27.0
     if (e.lockIn) out.push(tc(`锁定在 ${lockInText(e.lockIn)}`, `locked in on ${lockInText(e.lockIn)}`));
+    if (e.wilds) out.push(e.wilds > 1 ? tc(`${e.wilds} 张万能牌`, `${e.wilds} Wild cards`) : tc("一张万能牌", "a Wild card"));   // 2.29.0
     // 2.20
     const sk = e.skipCards || {};
     if (sk.used) out.push(tc(`${sk.used} 张跳过牌已用`, `${plural(sk.used, "skip card", "skip cards")} used`));
@@ -2985,6 +3191,7 @@
     // 2.19.1: how many tag cards were played (the hand keeps the last 20)
     if (L.hand && Array.isArray(L.hand.plays) && L.hand.plays.length) e.tagPlays = L.hand.plays.length;
     // 2.20: skip cards left in hand (each worth SKIP_CARD_PTS) and played
+    if (L.hand && L.hand.wild && L.hand.wild.n) e.wilds = L.hand.wild.n;   // 2.29.0
     if (L.hand && (L.hand.sk || L.hand.skUsed)) e.skipCards = { kept: L.hand.sk || 0, used: L.hand.skUsed || 0 };
     if (L.cardSet) e.cardSet = L.cardSet;
     if (L.media) e.media = L.media;
@@ -3005,6 +3212,8 @@
       e.lockPts = lockInPts(ms, kept);
     }
     if (L.pw && typeof L.pw === "object") e.pw = pwSlim(L.pw);
+    // 2.28.0: the toys it was played with
+    if (devClean(L.dev).length) e.dev = devClean(L.dev);
     if (L.one && L.one.loops) e.loops = L.one.loops;
     // 2.6: where the target was reached, the overtime watched, the moments
     if (L.over && L.over.at) e.reachedAt = L.over.at;
@@ -3775,13 +3984,9 @@
     if (kind === true) return "info";
     return typeof kind === "string" && TOAST_MS[kind] ? kind : "warn";
   }
-  // A fixed body child is not painted over a fullscreen element, so floating
-  // things go into it; a bare <video> cannot hold children (some browsers'
-  // native fullscreen), so that case stays in the body.
-  function toastHost(doc) {
-    const fs = doc.fullscreenElement;
-    return fs && fs.tagName !== "VIDEO" ? fs : doc.body;
-  }
+  // Where it is mounted: the runtime's uiHost since 2.27.8 (the fullscreen
+  // element, or the body under a bare fullscreen <video>), as toastHost
+  // did here from 2.3.
 
   // Keys while a Lockdown dialog is open (suite keyboard rules): the dialog
   // owns the keyboard. Escape closes it (not the spin, which plays out);
@@ -3852,6 +4057,7 @@
     if (!out.tagOn && perfTags(h)) out.tagOn = "performers";
     if (!out.duo && duoOf(h)) out.duo = h.duo;
     if (!out.image && h.image) out.image = h.image;
+    if (!out.dev && h.dev) out.dev = h.dev;   // 2.28.0
     return out;
   }
 
@@ -3865,7 +4071,10 @@
     const goal = o.goal || "all", period = o.period || "all", now = o.now || Date.now();
     const byId = new Map(((o.list) || []).filter((e) => e && e.id).map((e) => [String(e.id), e]));
     const all = boardRows(top, "all").map((x) => boardEntry(x, byId.get(String(x.id))));
-    const per = all.filter((x) => inPeriod(x, period, now));
+    // 2.28.0: and the toy (o.dev: "" any, "none", a name); the chips list the period's toys
+    const dev = o.dev || "", inP = all.filter((x) => inPeriod(x, period, now));
+    const per = inP.filter((x) => devMatch(x, dev));
+    const devs = devCounts(inP), noDev = inP.filter((x) => !devNames(x).length).length;
     const counts = {};
     for (const [g] of LB_GOALS) counts[g] = per.filter((x) => g === "all" || goalType(x) === g).length;
     const rows = per.filter((x) => goal === "all" || goalType(x) === goal);
@@ -3880,7 +4089,7 @@
     const podium = [ranked[1], ranked[0], ranked[2]].filter(Boolean);
     const restAll = ranked.slice(3);
     const rest = o.more ? restAll : restAll.slice(0, LB_ROWS - 3);
-    return { goal, period, counts, ranked, podium, rest, more: restAll.length - rest.length, total: rows.length, all: all.length };
+    return { goal, period, counts, ranked, podium, rest, more: restAll.length - rest.length, total: rows.length, all: all.length, dev, devs, noDev };
   }
 
   // The most locked target with its key in the totals (bare id for a
@@ -3919,6 +4128,11 @@
   // the run was scored with). A board run whose stored score differs (an
   // Edge run from before 2.5.1 keeps its old score) shows the stored one,
   // with `old` set.
+  // 2.31.0: the focus line's words: "63 of 74 min (85%)"
+  function focusText(r, ms) {
+    if (r === null || r === undefined || !(ms > 0)) return "";
+    return `${fmtMinutes(Math.round((r * ms) / 60000))} watched of ${fmtMinutes(Math.round(ms / 60000))} locked (${Math.round(r * 100)}%)`;
+  }
   function scoreLines(x) {
     const sc = scoreOf({ ...x, result: "done", v: 3 });
     if (!sc) return null;
@@ -3948,7 +4162,8 @@
     lines.push({ k: tc("出局", "Got out"), d: "", v: sc.out, c: "gr" });
     const sub = lines.reduce((a, l) => a + l.v, 0);
     const stored = typeof x.score === "number" ? x.score : sc.total;
-    return { lines, sub, heat: sc.heat, mult: sc.mult, nov: sc.nov, novK: x.novK || [], total: stored, computed: sc.total, old: stored !== sc.total };
+    return { lines, sub, heat: sc.heat, mult: sc.mult, nov: sc.nov, novK: x.novK || [], total: stored, computed: sc.total, old: stored !== sc.total,
+             focus: sc.focus, focusD: focusText(sc.focusR, x.ms) };
   }
 
   // The conditions a run had on, with what each added to its heat.
@@ -4160,7 +4375,7 @@
     return `<div class="ld-lbitem${open ? " ld-open" : ""}"><button type="button" class="ld-lbrow${r.latest ? " ld-latest" : ""}" data-open="${escapeHtml(x.id)}" aria-expanded="${open}">` +
       `<span class="ld-lbrank">${r.rank}</span>` +
       `<span class="ld-lbthumb ld-k-${escapeHtml(x.kind || "performer")}">${(() => { const ld = leadDuo(x); return lbPicHtml(x.kind, x.name, runPic(x, cache), false, ld.duo, ld.lead); })()}</span>` +
-      `<span class="ld-lbmain"><span class="ld-lbname"><b>${escapeHtml(x.name || "?")}</b>${kl ? `<small>${kl}</small>` : ""}` +
+      `<span class="ld-lbmain"><span class="ld-lbname"><b>${escapeHtml(x.name || "?")}</b>${devHtml(x)}${kl ? `<small>${kl}</small>` : ""}` +
         `${r.latest ? `<span class="ld-lbnew">${tc("最新一局", "Latest run")}</span>` : ""}</span>` +
         `<span class="ld-lbchips">${wayHtml(x)}${chips}</span><span class="ld-lbsmall">${escapeHtml(small)}</span>` +
         `<span class="ld-lbbar ld-lbbar2"><i style="width:${r.pct}%"></i></span></span>` +
@@ -4177,6 +4392,7 @@
         `<span class="ld-lbv${l.c ? ` ld-c-${l.c}` : ""}">${sign(l.v)}</span>`).join("") +
       `<span class="ld-lbsub">${tc("热度前", "Before heat")}</span><span class="ld-lbsub"></span><span class="ld-lbv ld-lbsub ld-hi">${lbNum(sl.sub)}</span>` +
       `<span class="ld-c-or">${tc("热度 " + sl.heat, "Heat " + sl.heat)}</span><span class="ld-lbd">${tc("每点 +20%", "+20% a point")}</span><span class="ld-lbv ld-c-or">×${sl.mult}</span>` +
+      (sl.focusD ? `<span class="ld-c-cy">${tc("锁定者的观看占比", "Watched of locked")}</span><span class="ld-lbd">${escapeHtml(sl.focusD)}</span><span class="ld-lbv ld-c-cy">×${sl.focus}</span>` : "") +
       // 2.11: the novelty bonus, when the run had one
       (sl.nov > 0 ? `<span class="ld-c-cy">${tc("新颖度", "Novelty")}</span><span class="ld-lbd">${escapeHtml(tc(novNames(sl.novK).join("、") || "新条件", novNames(sl.novK).join(", ") || "new conditions"))}${tc("，每项 +3%", ", +3% each")}</span>` +
         `<span class="ld-lbv ld-c-cy">×${Math.round((1 + sl.nov) * 100) / 100}</span>` : "") +
@@ -4222,10 +4438,17 @@
   // The whole tab. `s`: { goal, period, more, open (a run id) }; `notice`:
   // markup above the foot (an unreadable history).
   function boardHtml(top, list, stats, s, now, cache, notice, who) {
-    const v = boardView(top, { goal: s.goal, period: s.period, more: s.more, now, list });
+    const v = boardView(top, { goal: s.goal, period: s.period, more: s.more, now, list, dev: s.dev });
     const rec = boardRecords(stats);
     const label = v.period === "month" ? new Date(now).toLocaleDateString(undefined, { month: "long" }) : tc("全部时间", "All time");
-    const sub = v.all === 0 ? tc("还没有排名", "Nothing ranked yet") : tc(`${label} · 共 ${v.total} 盘排名`, `${label} · ${plural(v.total, "run", "runs")} ranked`);
+    const devWord = v.dev === "none" ? tc("没有玩具", "no toy") : v.dev ? tc(`用了 ${devShort(v.dev) || v.dev}`, `with ${devShort(v.dev) || v.dev}`) : "";
+    const sub = v.all === 0 ? tc("还没有排名", "Nothing ranked yet") : `${label}${devWord ? ` · ${devWord}` : ""} · ${tc(`共 ${v.total} 盘排名`, `${plural(v.total, "run", "runs")} ranked`)}`;
+    // 2.28.0: the toys (shown once a ranked run has one): Any toy, each toy, No toy
+    const devChoices = v.devs.length || v.dev ? [["", tc("任意玩具", "Any toy"), ""], ...v.devs.map((d) => [d.n, devShort(d.n) || d.n, d.k]),
+      ...(v.noDev || v.dev === "none" ? [["none", tc("没有玩具", "No toy"), ""]] : [])] : [];
+    if (v.dev && v.dev !== "none" && !v.devs.some((d) => d.n === v.dev)) devChoices.splice(1, 0, [v.dev, devShort(v.dev) || v.dev, devGuess(v.dev)]);
+    const devChips = devChoices.length ? `<div class="ld-lbpers ld-lbdevs" role="group" aria-label="${tc("玩具", "Toy")}">` + devChoices.map(([d, l, k]) =>
+      `<button type="button" class="ld-lbper${d === v.dev ? " ld-on" : ""}" data-dev="${escapeHtml(d)}" aria-pressed="${d === v.dev}"${d && d !== "none" ? ` title="${escapeHtml(d)}"` : ""}>${k ? devIcon(k) : ""}${escapeHtml(l)}</button>`).join("") + `</div>` : "";
     const chips = LB_GOALS.map(([g, l]) => `<button type="button" class="ld-lbchip${g === v.goal ? " ld-on" : ""}" data-g="${g}" aria-pressed="${g === v.goal}">${lbGoal(g)} <b>${v.counts[g]}</b></button>`).join("");
     const periods = [["month", tc("本月", "This month")], ["all", tc("全部时间", "All time")]].map(([p, l]) =>
       `<button type="button" class="ld-lbper${p === v.period ? " ld-on" : ""}" data-p="${p}" aria-pressed="${p === v.period}">${l}</button>`).join("");
@@ -4233,7 +4456,7 @@
     return `<div class="ld-lb"><div class="ld-lbhead"><div><div class="ld-lbkicker">${tc("名人堂", "Hall of fame")}</div>` +
         `<h3 class="ld-lbtitle">${v.goal === "all" ? tc("你的最佳对局", "Your best runs") : tc(`你的最佳${lbGoal(v.goal)}对局`, `Your best ${LB_WAY[v.goal]} runs`)}</h3><div class="ld-lbsubl">${escapeHtml(sub)}</div></div>` +
         `<div class="ld-lbctl"><div class="ld-lbchips2" role="group" aria-label="${tc("出口方式", "Way out")}">${chips}</div>` +
-        `<div class="ld-lbpers" role="group" aria-label="${tc("时间范围", "Period")}">${periods}</div></div></div>` +
+        `<div class="ld-lbpers" role="group" aria-label="${tc("时间范围", "Period")}">${periods}</div>${devChips}</div></div>` +
       (v.ranked.length ? podiumHtml(v, now, cache, s.open) : emptyBoardHtml(v)) +
       // a podium run opened shows its breakdown under the podium
       v.podium.filter((r) => r.x.id === s.open).map((r) => `<div class="ld-lbitem ld-open ld-lbpodmore">${moreHtml(r, now)}</div>`).join("") +
@@ -4530,16 +4753,52 @@
   // role="button" tabindex="0", worked by Enter and Space on the row itself
   const rowKeyOk = (key, role, mods) => !mods && (key === "Enter" || key === " ") && role === "button";
 
+  // 2.33.0 (audit 2026-12-10, B2): Stash's top bar by its class names, then
+  // by Bootstrap's own (a Stash update that renames .top-nav kept the bar
+  // shown above ours and the Lockdown entry gone, with nothing said). Only
+  // the fixed-top navbar: a navbar inside a page or a dialog is not it.
+  const NAV_SELS = [".top-nav", "nav.navbar.fixed-top"];
+  const NAV_LIST_SELS = [".top-nav .navbar-collapse .navbar-nav", "nav.navbar.fixed-top .navbar-collapse .navbar-nav",
+                         "nav.navbar.fixed-top .navbar-nav"];
+  function firstOf(root, sels) {
+    for (const sel of sels) {
+      let el = null;
+      try { el = root && root.querySelector ? root.querySelector(sel) : null; } catch (_) {}
+      if (el) return el;
+    }
+    return null;
+  }
+  // One console line when the nav was never found, and not before the app
+  // had NAV_MISS_MS to draw it (the first checks run before it exists)
+  const NAV_MISS_MS = 15000;
+  function navMissSay(st, found, now) {
+    if (found) { st.since = 0; return false; }
+    if (!st.since) st.since = now;
+    if (st.said || now - st.since < NAV_MISS_MS) return false;
+    st.said = true;
+    return true;
+  }
+  // 2.33.0 (audit 2026-12-10, L1): what a DOM change anywhere still has to
+  // do. During a run it used to redraw the bar and scan the cards on every
+  // change (the player's clock ticks), on top of the 250 ms loop, which does
+  // both anyway: enforce() draws the bar, scanCards() the cards, and a card
+  // not checked yet stays hidden (body.ld-on ...:not(.ld-ok)). Now only a
+  // missing nav entry, or a bar something took out of the page.
+  function domChangeWork(locked, navOk, barOk) {
+    if (navOk && (!locked || barOk)) return null;
+    return { nav: !navOk, bar: !!locked && !barOk };
+  }
+
   if (window.__LOCKDOWN_I18N_TEST__) {
-    window.__LockdownI18nTest = { putBack, removedAt, kept, KEEP_MS, armOk, ARM_MIN_MS, tabFromSearch, tabSearch, PAGE_TABS, performerCountFilters, rowKeyOk,
-                              RT, mergeHand, withGone, goneSet, GONE_MAX, suiteData, DATA_KEYS, unpack, packConfig, toastKind, toastHost, modalKey, TOAST_MS, routeCheck, enumOf, toGraphQLFilter, spinSchedule, fmtDuration, fmtClock, fmtMinutes,
+    window.__LockdownI18nTest = { NAV_SELS, NAV_LIST_SELS, firstOf, navMissSay, NAV_MISS_MS, domChangeWork, focusOf, focusText, levelDeal, stayLevel, stayAfterKeep, STAY_LADDER, shortAfterLong, HOLD_SHORT, rankByTerm, putBack, removedAt, kept, KEEP_MS, armOk, ARM_MIN_MS, tabFromSearch, tabSearch, PAGE_TABS, performerCountFilters, rowKeyOk,
+                              RT, mergeHand, withGone, goneSet, GONE_MAX, suiteData, DATA_KEYS, unpack, packConfig, toastKind, toastMs, toastTopUnderBar, loopMs, loopPacer, LOOP_MS, LOOP_IDLE_MS, previewLook, modalKey, TOAST_MS, routeCheck, enumOf, toGraphQLFilter, spinSchedule, fmtDuration, fmtClock, fmtMinutes,
                               addToStats, statsFromHistory, completeStats, parseStats, fmtWhen, entryKey,
                               removeFromStats, mostLocked, groupByMonth, filterEntries, streaksOf,
                               parseHistory, parseActive, cardItem, stripRules, stripPerformerRules,
                               normaliseSetup, heatOf, heatMult, condsFromRules, goalOf, rulesOf, setupFromEntry, goalLabel, briefing, rulesLabels,
                               newLock, migrateLock, applyO, edgeNeedMs, goalReached, seekDecision, nextSceneDecision, skipsUsed, addRange, watchedAt, rangesOf, snapTarget,
                               mergeLock, itemMatches, descendantsOf, entryDetail, entryFromLock,
-                              picturesFor, imagesOk, playable, imageOnly, parsePresets, presetOf, addPreset, tagsListUrl, keepsListFilter, listUrl,
+                              picturesFor, handPlayWild, wildReadyIn, wildScene, wildIds, wildPool, mergeWild, WILD_MIN_RATING, WILD_KEEP, joinRows, wildORowsQuery, devClean, devAdd, devNames, devShort, devMatch, devCounts, devGuess, devIcon, devHtml, DEV_MAX, imagesOk, playable, imageOnly, parsePresets, presetOf, addPreset, tagsListUrl, keepsListFilter, listUrl,
                               scoreOf, addTop, topFrom, rescore, limitTop, SKIP_COST, boardRows, PAGE_PATH, slimRun,
                               skipsLeft, watchedSec, addMoment, markersSeen, mergeMoments, keepMoments, momentLinks, MOMENTS_MAX, MOMENT_WATCH_S,
                               edgeState, overtimeMs, overtimeCap, overtimeFull, overtimePts, reachEdge, startOvertime, endResult, overtimeText,
@@ -4662,8 +4921,30 @@
   // `scene_count > 0 OR image_count > 0` in the query, which Stash reads as
   // (name AND scenes) OR images: every performer with images matched, A
   // first, whatever was typed (user report, 2.3.1). Never an OR here.
+  // 2.29.2 (user: "why I cant choose Stockings as a tag card"): "stocking"
+  // matched 12 tags and, sorted by name, Stockings was 11th of the 8 shown.
+  // The name typed comes first, then names starting with it, then a word
+  // starting with it, then the rest; by name within each.
   async function searchTargets(kind, term) {
-    return playable(await listOf(kind, undefined, { q: term, per_page: 24, sort: "name", direction: "ASC" })).slice(0, 8);
+    return rankByTerm(playable(await listOf(kind, undefined, { q: term, per_page: 40, sort: "name", direction: "ASC" })), term).slice(0, 8);
+  }
+  // 2.31.1 (user: "when I try to select a performer (search for it) in
+  // lockdown setup menu. sort it by scene count"): the setup's target search
+  // asks Stash for the most scenes first (performers, studios and tags alike);
+  // the tag card search keeps rankByTerm
+  async function searchTargetsByScenes(kind, term) {
+    return playable(await listOf(kind, undefined, { q: term, per_page: 24, sort: "scenes_count", direction: "DESC" })).slice(0, 8);
+  }
+  function rankByTerm(list, term) {
+    const q = String(term || "").trim().toLowerCase();
+    const rank = (x) => {
+      const n = String((x && x.name) || "").toLowerCase();
+      if (!q) return 3;
+      if (n === q || n === `${q}s` || `${n}s` === q) return 0;
+      if (n.startsWith(q)) return 1;
+      return n.split(/[^a-z0-9]+/).some((w) => w.startsWith(q)) ? 2 : 3;
+    };
+    return (list || []).map((x, i) => ({ x, i, r: rank(x) })).sort((a, b) => a.r - b.r || a.i - b.i).map((o) => o.x);
   }
 
   async function savedFiltersOf(kind) {
@@ -4760,7 +5041,21 @@
                         { x: imageFilterFor(L) });
     return d?.findImages?.count ?? 0;
   }
-  const oRows = (L) => (L.media === "images" ? imageORows(L) : sceneORows(L));
+  // 2.29.0: and the scenes Wild cards opened (outside the run), read apart; a
+  // Stash that cannot read them by id counts the run's alone
+  async function wildORows(L) {
+    const ids = wildIds(L);
+    if (!wildORowsQuery(ids)) return [];
+    try {
+      // findScene per id, aliased: findScenes(ids:) fails whole when one of
+      // them was deleted since (seen on Stash 0.32); findScene gives null
+      const d = await gql(`query { ${wildORowsQuery(ids)} }`);
+      return Object.values(d || {}).filter(Boolean).map((s) => ({ id: String(s.id), o: s.o_counter || 0 }));
+    } catch (e) { log(`Wild card scenes' O's not read: ${e.message}`); return []; }
+  }
+  function wildORowsQuery(ids) { return ids.filter((id) => /^\d+$/.test(String(id))).map((id, i) => `w${i}: findScene(id: "${id}") { id o_counter }`).join(" "); }
+  function joinRows(a, b) { const have = new Set(a.map((r) => r.id)); return a.concat(b.filter((r) => !have.has(r.id))); }
+  const oRows = (L) => (L.media === "images" ? imageORows(L) : Promise.all([sceneORows(L), wildORows(L)]).then(([a, b]) => joinRows(a, b)));
 
   // ── 2.9: recommended performers: the data ──────────────────────────────────
   // Read lazily, when the setup opens on performers: one performer list, the
@@ -4825,6 +5120,11 @@
   // changes: the button needs window.Slideshow.open.
   const slideshowApi = () => { const s = window.Slideshow; return s && typeof s.open === "function" ? s : null; };
   function picturesFor(L) {
+    // 2.28.0 (user: "after I lock in - showing pictures using the card slide
+    // show still shows other performers too"): locked in, the pictures are
+    // the locked performer's only (a Pictures card, the bar's Pictures)
+    const lk = lockedIn(L);
+    if (lk) return { kind: "performer", id: lk, name: String((L.hand.lk && L.hand.lk.name) || L.name || "?"), filter: { performers: { value: [lk], modifier: "INCLUDES" } } };
     // imageFilterFor(L), spelled out: a const, and the test hook returns before it
     const src = { kind: L.kind, id: String(L.tid), name: L.name + onWord(L), filter: sceneFilterFor(L, false) };
     if (L.tags && L.tags.length > 1) { src.tags = L.tags.map((t) => ({ id: String(t.id), name: t.name })); src.mode = L.mode; }
@@ -4970,6 +5270,12 @@
       pool = of(side).filter((x) => x.id !== not);
       fresh = true;
     }
+    // 2.32.0: Unwatched first: the never-played scenes of the pool (`pc` 0,
+    // and not opened in this run) before any other; none left, the pool as is
+    if (L && L.rules && L.rules.first) {
+      const un = pool.filter((x) => x.pc === 0 && !shownAt(x.id));
+      if (un.length) pool = un;
+    }
     const pick = wf ? pickWeighted(pool, wf, r) : pool[Math.min(pool.length - 1, Math.floor(r * pool.length))];
     // 2.16: where the round is ("scene 7 of 40 this round")
     const total = of(side).length;
@@ -4984,12 +5290,14 @@
   // scenes are dealt (`dry`), rather than landing on Galleries unsaid.
   let dealCache = null;
   async function randomScene(L, notId) {
-    const duo = duoOf(L), fresh = !!(L.rules && L.rules.fresh), key = `${L.id}|${fresh}`;
-    const rows = (d, k) => (d?.[k]?.scenes ?? []).map((x) => ({ id: String(x.id), who: (x.performers || []).map((p) => String(p.id)) }));
+    const duo = duoOf(L), fresh = !!(L.rules && L.rules.fresh), first = !!(L.rules && L.rules.first), key = `${L.id}|${fresh}|${first}`;
+    // 2.32.0: `pc`, the play count, for Unwatched first
+    const rows = (d, k) => (d?.[k]?.scenes ?? []).map((x) => ({ id: String(x.id), who: (x.performers || []).map((p) => String(p.id)),
+                                                                ...(first ? { pc: Number(x.play_count) || 0 } : {}) }));
     let all = dealCache && dealCache.key === key && Date.now() - dealCache.at < 60000 ? dealCache.all : null;
     if (!all) {
       const d = await gql(`query ($x: SceneFilterType, $f: FindFilterType) { findScenes(scene_filter: $x, filter: $f) {
-                             scenes { id${duo ? " performers { id }" : ""} } } }`,
+                             scenes { id${first ? " play_count" : ""}${duo ? " performers { id }" : ""} } } }`,
                           { x: sceneFilterFor(L, fresh), f: { per_page: -1 } }, 60000);
       all = rows(d, "findScenes");
       dealCache = { key, at: Date.now(), all };
@@ -5197,8 +5505,12 @@
       await o.writeConfig(next, opt || {});
       return next;
     }
+    // A "no" is kept only when Stash answered it. 2026-12-05: one failed ask
+    // (Stash busy at load) made Suite Data count as off until a reload, and
+    // every write of that page went to the plugin settings.
     async function useStore() {
-      if (S.inst === null) S.inst = await installed();
+      const w = typeof window !== "undefined" ? window : {};
+      if (S.inst === null || (S.inst === false && !(w.__suiteDataProbe && w.__suiteDataProbe.ok))) S.inst = await installed();
       return S.inst;
     }
     async function read(given) {
@@ -5772,7 +6084,7 @@
   // row armed for removal (red), the glows of a landed or won spin and of
   // the watched parts (red, blue); exact with Flexoki on.
   const THEME = suiteTheme({ id: "lockdown",
-    scope: ".ld-nav, #ld-bar, #ld-veil, .ld-modal-back, .ld-modal, #ld-over, #ld-tip, #ld-toast, #sx-toasts, .ld-watched, .vjs-progress-holder[data-ld-free], .ld-holdchip",
+    scope: ".ld-nav, #ld-bar, #ld-veil, .ld-modal-back, .ld-modal, #ld-over, #ld-tip, #sx-toasts, .ld-watched, .vjs-progress-holder[data-ld-free], .ld-holdchip",
     extra: (X) => {
       const fx = X.mode === "flexoki";
       const a = (h, al) => { const n = (i) => parseInt(h.slice(i, i + 2), 16); return "rgba(" + n(1) + "," + n(3) + "," + n(5) + "," + al + ")"; };
@@ -5789,7 +6101,7 @@
       // lifted tx2 for the picture behind already: that one is kept.
       const tx2r = ldGlassOn() ? "" : fx ? "#9F9D96"
         : X.fit(X.t.tx2, [X.t.raise, X.t.ui, X.t.ui2], 4.5, X.contrast(X.t.bg, "#FFFFFF") > X.contrast(X.t.bg, "#000000"));
-      return ".ld-nav, #ld-bar, #ld-veil, .ld-modal-back, .ld-modal, #ld-over, #ld-tip, #ld-toast, .ld-watched, .vjs-progress-holder[data-ld-free] { " +
+      return ".ld-nav, #ld-bar, #ld-veil, .ld-modal-back, .ld-modal, #ld-over, #ld-tip, .ld-watched, .vjs-progress-holder[data-ld-free] { " +
         Object.keys(v).map((k) => "--ld-" + k + ": " + v[k] + ";").join(" ") + " }" +
         (tx2r ? "\n.ld-modal, #ld-bar, #ld-over, #ld-tip, .ld-holdchip { --ld-tx2r: " + tx2r + "; --sx-tx2: " + tx2r + "; }" : "");
     } });
@@ -5819,7 +6131,11 @@
 /* Stash spaces its own Font Awesome nav icons from the label; ours is a plain
    svg, so it needs the gap itself, but only where icon and label share a line */
 @media (min-width: 1200px) { .ld-nav .nav-menu-icon { margin-right: .4em; } }
-body.ld-on .top-nav { visibility: hidden !important; }
+body.ld-on .top-nav, body.ld-on nav.navbar.fixed-top { visibility: hidden !important; }
+/* 2.33.1 (a play-test: "when I open todo in slides mode it gets cut off"): Todo's panel (1060),
+   opened from the run's bar, went under the Slideshow plugin's player (1090); while the
+   player is open in a run the panel stands above it (it starts below the bar) */
+body.ld-on:has(#ss-root) #todo-panel { z-index: 1092; }
 #ld-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 1065; display: flex; align-items: center; gap: 12px;
   padding: 0 14px; background: var(--sx-ui); background: linear-gradient(90deg, color-mix(in srgb, var(--sx-re) 20%, var(--sx-bg2)), var(--sx-ui) 60%);
   border-bottom: 2px solid var(--sx-re);
@@ -5876,7 +6192,7 @@ body.ld-on .top-nav { visibility: hidden !important; }
 /* 2.27.2: Todo, green as Todo's own accent; its label goes first when space is short */
 #ld-bar .ld-todobtn .ld-ico { width: 14px; height: 14px; color: var(--sx-gr); margin-right: 6px; flex: none; }
 @media (max-width: 1080px) { #ld-bar .ld-todobtn { padding: 0 9px; } #ld-bar .ld-todobtn span { display: none; } #ld-bar .ld-todobtn .ld-ico { margin-right: 0; } }
-@media (max-width: 760px) {
+@media (max-width: 767.98px) {
   #ld-bar { gap: 8px; padding: 0 8px; font-size: 13px; }
   #ld-bar .ld-links .ld-more { display: none; }
   #ld-bar .ld-pics { padding: 0 9px; }
@@ -6133,7 +6449,7 @@ body.ld-checking #ld-veil { display: block; }
 .ld-rbtn.ld-del { min-width: 24px; }
 /* 2.27.3 (design audit 2026-11-25): one focus ring for every control Lockdown draws (most fell back to the
    browser's own, the recommended cards had none); :where keeps it weak, so a rule with its own colour wins */
-:where(.ld-modal, #ld-bar, #ld-over, #ld-tip, #ld-toast) :is(button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [tabindex="0"]):focus-visible {
+:where(.ld-modal, #ld-bar, #ld-over, #ld-tip) :is(button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [tabindex="0"]):focus-visible {
   outline: 2px solid var(--sx-bl); outline-offset: 2px; }
 /* rows worked like buttons (role="button"): the search's and sources' rows, the conditions */
 .ld-res[role="button"]:focus-visible, .ld-cond[role="button"]:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 1px; }
@@ -6176,21 +6492,6 @@ body.ld-checking #ld-veil { display: block; }
   border: 1px solid var(--sx-line2); color: var(--sx-on); border-radius: 8px; padding: 3px 10px;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 1px 2px rgba(0,0,0,calc(.5*var(--sx-k)));
   font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
-#ld-toast { position: fixed; left: 50%; top: 60px; transform: translateX(-50%); z-index: 1080;
-  max-width: min(420px, calc(100vw - 32px)); box-sizing: border-box; padding: 9px 14px; color: var(--sx-tx); font-size: 13px; line-height: 1.45;
-  background: var(--sx-ui); background: linear-gradient(180deg, var(--sx-raise) 0, var(--sx-ui) 64px);
-  border: 1px solid var(--sx-line); border-top-color: var(--sx-edge); border-left: 3px solid var(--c, var(--sx-ye)); border-radius: 12px;
-  box-shadow: 0 1px 0 rgba(0,0,0,calc(.7*var(--sx-k))), 0 20px 50px -12px rgba(0,0,0,calc(.75*var(--sx-k)));
-  opacity: 0; pointer-events: none; transition: opacity .2s; }
-#ld-toast.ld-show { opacity: 1; }
-#ld-toast.ld-act { pointer-events: auto; display: flex; align-items: center; gap: 12px; }
-#ld-toast .ld-tact { flex: none; padding: 4px 10px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 12px; font-weight: 600;
-  color: var(--sx-or); background: color-mix(in srgb, var(--sx-or) 16%, var(--sx-ui)); border: 1px solid color-mix(in srgb, var(--sx-or) 55%, transparent); }
-#ld-toast .ld-tact:hover { background: color-mix(in srgb, var(--sx-or) 26%, var(--sx-ui)); }
-#ld-toast.ld-t-info { --c: var(--sx-bl); }
-#ld-toast.ld-t-done { --c: var(--sx-gr); }
-#ld-toast.ld-t-warn { --c: var(--sx-ye); }
-#ld-toast.ld-t-error { --c: var(--sx-re); }
 /* The Lockdown page reuses the dialog's styles (.ld-modal) without its box. */
 .ld-modal.ld-page { width: auto; max-width: 1180px; max-height: none; overflow: visible; margin: 24px auto 48px;
   padding: 18px 18px 28px; background: var(--sx-bg); border: 1px solid var(--sx-deep); border-top-color: var(--sx-slab); border-radius: 16px;
@@ -6563,7 +6864,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 #ld-bar .ld-otbar .ld-otgo:hover { color: var(--sx-on); filter: brightness(1.08); }
 #ld-bar .ld-otbar .ld-otshort { display: none; }
 #ld-bar .ld-meter.ld-otm { width: 70px; }
-@media (max-width: 760px) {
+@media (max-width: 767.98px) {
   #ld-bar .ld-otbar .ld-otlong { display: none; }
   #ld-bar .ld-otbar .ld-otshort { display: inline; }
   #ld-over { right: 8px; width: calc(100vw - 16px); }
@@ -6615,7 +6916,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 @media (max-width: 575.98px) { .ld-modal .ld-lkgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 #ld-bar .ld-toybtn .ld-ico { width: 14px; height: 14px; color: var(--sx-ma); margin-right: 6px; flex: none; }
 #ld-bar .ld-toybtn { border-color: var(--sx-ma-d); }
-@media (max-width: 760px) {
+@media (max-width: 767.98px) {
   #ld-bar .ld-toybtn { padding: 0 9px; }
   #ld-bar .ld-toybtn span { display: none; }
   #ld-bar .ld-toybtn .ld-ico { margin-right: 0; }
@@ -6640,9 +6941,11 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 /* 2.9: pictures viewed; the recommended performers; the player's Next scene */
 #ld-bar .ld-picn { color: var(--sx-bl-tx); font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 #ld-bar .ld-picn:empty { display: none; }
-/* 2.12.1: Stash settings (a cog, its name in the title) and, under 760 px,
+/* 2.12.1: Stash settings (a cog, its name in the title) and, under 768 px,
    a "..." menu with every link of the bar; under 600 px the links are only
-   there, so Give up stays on a 375 px phone with Start the toy */
+   there, so Give up stays on a 375 px phone with Start the toy.
+   2.27.8 (plan 2026-12-05, 4.5): 760 / 761 became the suite's 767.98 / 768,
+   here and in the other blocks; 1000 became 991.98 */
 #ld-bar .ld-links a.ld-gear { padding: 0 8px; }
 #ld-bar .ld-gear .ld-ico, #ld-bar .ld-menubtn .ld-ico { width: 15px; height: 15px; flex: none; }
 #ld-bar .ld-links .ld-menubtn { display: none; padding: 0 8px; }
@@ -6654,8 +6957,8 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   border-radius: 7px; color: var(--sx-tx); font-size: 13.5px; }
 #ld-bar .ld-barmenu a:hover, #ld-bar .ld-barmenu a:focus-visible { background: var(--sx-ui2); color: var(--sx-hi); }
 #ld-bar .ld-barmenu .ld-ico { width: 15px; height: 15px; color: var(--sx-tx2); }
-@media (max-width: 760px) { #ld-bar .ld-links .ld-menubtn { display: inline-flex; } }
-@media (min-width: 761px) { #ld-bar .ld-barmenu { display: none; } }
+@media (max-width: 767.98px) { #ld-bar .ld-links .ld-menubtn { display: inline-flex; } }
+@media (min-width: 768px) { #ld-bar .ld-barmenu { display: none; } }
 @media (max-width: 600px) { #ld-bar .ld-links a { display: none; } }
 @media (max-width: 480px) { #ld-bar .ld-gulong { display: none; } }
 @media (max-width: 340px) { #ld-bar .ld-bwho { display: none; } }
@@ -6702,6 +7005,13 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 .ld-lb .ld-lbchip.ld-on { color: var(--sx-hi); background: color-mix(in srgb, var(--sx-re) 22%, var(--sx-ui2)); border-color: color-mix(in srgb, var(--sx-re) 55%, transparent);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.08); }
 .ld-lbchip.ld-on b { color: var(--sx-hi); }
+/* 2.28.0: the toys a run was played with (magenta, Toy in charge's colour) */
+.ld-hdev { display: inline-flex; gap: 2px; margin-left: 6px; vertical-align: -2px; color: var(--sx-ma); }
+.ld-hdev .ld-ico { width: 13px; height: 13px; }
+.ld-devico { color: var(--sx-ma); flex: none; }
+.ld-lb .ld-lbper .ld-devico, .ld-devfilters .ld-chip .ld-devico { width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; }
+.ld-devfilters { margin-top: -4px; }
+.ld-devfilters[hidden] { display: none; }
 .ld-lbpers { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); }
 .ld-lb .ld-lbper { background: none; border: 1px solid transparent; color: var(--sx-tx1b); border-radius: 8px; padding: 5px 12px; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
 .ld-lb .ld-lbper:hover { color: var(--sx-hi); }
@@ -7261,7 +7571,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   background: color-mix(in srgb, var(--c) 18%, var(--sx-bg2)); }
 .ld-pbig .ld-ico { width: 22px; height: 22px; }
 .ld-ppts { font-size: 26px; color: var(--sx-gr-tx); }
-@media (max-width: 1000px) { .ld-lvhero { grid-template-columns: auto minmax(0, 1fr); } .ld-lvhero .ld-lvprog { grid-column: 1 / -1; } }
+@media (max-width: 991.98px) { .ld-lvhero { grid-template-columns: auto minmax(0, 1fr); } .ld-lvhero .ld-lvprog { grid-column: 1 / -1; } }
 @media (max-width: 860px) { .ld-lvgrid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 575.98px) {
   .ld-lvhero { gap: 14px; padding: 14px; }
@@ -7318,6 +7628,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 #ld-bar .ld-slot.ld-sskip, #ld-bar .ld-slot.ld-srace { --c: var(--sx-or); }
 #ld-bar .ld-slot.ld-stag { --c: var(--sx-ma); }
 #ld-bar .ld-slot.ld-slockin { --c: var(--sx-pu); }
+#ld-bar .ld-slot.ld-swild { --c: var(--sx-ye); }
 #ld-bar .ld-slot.ld-soon { --c: var(--sx-ye); }
 #ld-bar .ld-slot .ld-ico { width: 13px; height: 13px; }
 #ld-bar .ld-slot.ld-on { border: 1px solid color-mix(in srgb, var(--c) 65%, transparent); color: var(--c); background: color-mix(in srgb, var(--c) 26%, var(--sx-ui)); }
@@ -7390,7 +7701,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   #ld-bar .ld-handbtn > .ld-handn { display: inline-flex; }
   #ld-bar .ld-handbtn > .ld-handn[hidden] { display: none; }
 }
-@media (max-width: 760px) {
+@media (max-width: 767.98px) {
   #ld-bar { gap: 10px; }
   #ld-bar .ld-who, #ld-bar .ld-bdiv, #ld-bar .ld-skips, #ld-bar a.ld-runbtn, #ld-bar .ld-blinks { display: none; }  #ld-bar .ld-pf-b, #ld-bar .ld-pf2-b > .ld-pf { height: min(38px, calc(var(--ld-barh, 56px) - 16px)); width: calc(min(38px, calc(var(--ld-barh, 56px) - 16px)) * 2 / 3); }
   #ld-bar .ld-prog { flex: 1 1 auto; }
@@ -7552,9 +7863,9 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       if (ch === '"') inString = !inString;
       out += (!inString && ch === "{") ? "(" : (!inString && ch === "}") ? ")" : ch;
     }
-    let r = encodeURI(out);
-    for (const c of "?#&;=+") r = r.split(c).join(encodeURIComponent(c));
-    return r;
+    let s = encodeURI(out);
+    for (const c of "?#&;=+") s = s.split(c).join(encodeURIComponent(c));
+    return s;
   }
 
   // The performer, studio or tag page Lockdown was opened from, if any.
@@ -7695,6 +8006,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     stay: line('<path d="M3 4l5 4-5 4zM9 4v8M13 3L3 13"/>'),
     speed: line('<path d="M2.5 11a5.5 5.5 0 1 1 11 0"/><path d="M8 11l2.6-3.2"/>'),
     fresh: line('<path d="M8 2v3M8 11v3M2 8h3M11 8h3M4.2 4.2l1.6 1.6M10.2 10.2l1.6 1.6M11.8 4.2l-1.6 1.6M5.8 10.2l-1.6 1.6"/>'),
+    first: line('<path d="M3 3h10M3 8h6M3 13h4"/><path d="M12 7v6M10 11l2 2 2-2"/>'),
     slow: line('<path d="M4 2h8M4 14h8M5 2c0 3 3 4 3 6s-3 3-3 6M11 2c0 3-3 4-3 6s3 3 3 6"/>'),
     harsh: line('<path d="M6.5 2.5S3 6.5 3 9.2a3.5 3.5 0 0 0 7 0C10 6.5 6.5 2.5 6.5 2.5z"/><path d="M12.5 4v4M10.5 6h4"/>'),
     one: line('<path d="M13 6.5A5 5 0 0 0 4 4.5L2.5 6M3 9.5a5 5 0 0 0 9 2L13.5 10"/><path d="M2.5 3v3h3M13.5 13v-3h-3"/>'),
@@ -7778,7 +8090,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     const detail = entryDetail(e);
     return `<tr class="ld-row ld-hrow ${e.result}" data-key="${escapeHtml(entryKey(e))}"><td class="ld-hico">${icon(e)}</td>` +
       // one line each, the whole text on hover: a run's details made rows tall
-      `<td><div class="ld-hwho">${pfHtml(e, e.name, e.image, "h")}<span class="ld-hname"><b>${escapeHtml(e.name || "?")}</b>` +
+      `<td><div class="ld-hwho">${pfHtml(e, e.name, e.image, "h")}<span class="ld-hname"><b>${escapeHtml(e.name || "?")}${devHtml(e)}</b>` +
         `${note ? `<small>${escapeHtml(note)}</small>` : ""}${detail ? `<small class="ld-hdet" title="${escapeHtml(detail)}">${escapeHtml(detail)}</small>` : ""}` +
         `${e.pics > 0 ? `<small>${escapeHtml(picsText(e.pics))}</small>` : ""}${momentsHtml(e)}</span></div></td>` +
       `<td class="ld-hopt">${e.goal ? `<span class="ld-pill">${escapeHtml(goalLabel(e.goal))}</span>` : ""}</td>` +
@@ -7803,7 +8115,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     const watched = e.v >= 3 ? tc(` · 观看 ${fmtMinutes((e.watchedMs || 0) / 60000)}`, ` · watched ${fmtMinutes((e.watchedMs || 0) / 60000)}`) : "";
     return `<div class="ld-row ${e.result}" data-key="${escapeHtml(entryKey(e))}">${icon(e)}` +
       `${pfHtml(e, e.name, e.image, "xs")}` +
-      `<span class="ld-rmain"><span class="ld-rname">${escapeHtml(e.name || "?")}${note ? `<small>${escapeHtml(note)}</small>` : ""}</span>` +
+      `<span class="ld-rmain"><span class="ld-rname">${escapeHtml(e.name || "?")}${devHtml(e)}${note ? `<small>${escapeHtml(note)}</small>` : ""}</span>` +
         `<span class="ld-rsub">${scorePill}${pills}${detail ? `<em>${escapeHtml(detail)}</em>` : ""}</span>` +
         `${e.pics > 0 ? `<span class="ld-rpics">${escapeHtml(picsText(e.pics))}</span>` : ""}${momentsHtml(e)}</span>` +
       `<span class="ld-rend"><span class="ld-rtime">${e.result === "done" ? "" : tc("放弃 ", "gave up ")}${escapeHtml(fmtDuration(e.ms))}</span>` +
@@ -7953,7 +8265,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
           moment you found: one per scene, five per run. With a Skip budget it gives that scene one more skip. The run
           lists them, linked to the spot.</li>
         <li><b>Cards.</b> A hold card comes every 10 minutes watched: eyes on the screen for 2 or 5 minutes of playing (+30 / +75), or Stay 5 / Stay 10,
-          that long on one scene (+40 / +100; opening another scene loses the card, if the scene ends it plays again). Tag cards (your favourite tags, or the ones you pick)
+          that long on one scene (+40 / +100; opening another scene loses the card, if the scene ends it plays again). After a long card, the next of its kind is the short one. Tag cards (your favourite tags, or the ones you pick)
           open a scene with that tag and come back after 10 minutes watched. With a Skip budget, a skip card comes every 10 minutes (3 at most):
           one more skip on a scene that is out of them, or +15 each kept to the end. Late in the run comes the Race: play it, then finish within
           3 minutes for +100, or lose 50. With 2 to 4 performers, a third of the way in comes Lock in: pick the one you lean on, only their
@@ -8218,7 +8530,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     const cardsInHand = () => {
       if (pickedImageOnly()) return 0;
       const list = noTagCards() ? [] : cardList(), by = cardTarget() ? cardCounts.by : null;
-      return 2 + (S.conds && S.conds.skip ? 1 : 0) + (lockCardOn() ? 1 : 0) + (by && !cardCounts.failed ? list.filter((x) => by[x.id] > 0).length : list.length);
+      return 2 + (S.conds && S.conds.skip ? 1 : 0) + (lockCardOn() ? 1 : 0) + (noTagCards() ? 0 : 1) + (by && !cardCounts.failed ? list.filter((x) => by[x.id] > 0).length : list.length);
     };
     // 2.27.0: the Lock in card comes for a duo or group (not under One scene), a third of the way in
     const lockCardOn = () => !!(cardTarget() && duoOf(cardTarget())) && !(S.conds && S.conds.one && S.goal === "timer");
@@ -8232,17 +8544,17 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       if (!el) return;
       recountCards();
       const list = cardList(), t = cardTarget(), by = cardCounts.by, io = pickedImageOnly(), none = noTagCards();
-      const hold = HOLD_KINDS.eyes, e5 = HOLD_KINDS.eyes5, s5 = HOLD_KINDS.stay5, s10 = HOLD_KINDS.stay10;
+      const hold = HOLD_KINDS.eyes, e5 = HOLD_KINDS.eyes5, s4 = HOLD_KINDS.stay4, s8 = HOLD_KINDS.stay8, s10 = HOLD_KINDS.stay10;
       const stays = !(S.conds && ((S.conds.one && S.goal === "timer") || S.conds.stay));
       // 2.19: the deal brings Eyes on screen or a Stay card
       let h = `<div class="ld-pcard ld-pchold${io ? " ld-off" : ""}" style="--c:var(--sx-cy)"><span class="ld-pkind">${tc("坚持牌", "Hold cards")}</span><span class="ld-pico">${COND_ICON.eyes}</span>` +
         `<span class="ld-pcname">${stays ? tc("盯着画面 或 停留", "Eyes on screen or Stay") : escapeHtml(hold.name)}</span><span class="ld-pmeta">${io ? tc("图片对局没有牌", "No cards in a run of images")
-          : stays ? tc(`盯着画面 ${Math.round(hold.ms / 60000)}／${Math.round(e5.ms / 60000)} 分钟，+${hold.pts}／+${e5.pts}。在同一场景停留 5／10 分钟：守住 +${s5.pts}／+${s10.pts}。每看满 ${HOLD_EVERY_MS / 60000} 分钟发一张。`, `Eyes: ${Math.round(hold.ms / 60000)} / ${Math.round(e5.ms / 60000)} min, +${hold.pts} / +${e5.pts}. Stay 5 / 10 on one scene: +${s5.pts} / +${s10.pts} if you stay. One every ${HOLD_EVERY_MS / 60000} min watched.`)
+          : stays ? tc(`盯着画面 ${Math.round(hold.ms / 60000)}／${Math.round(e5.ms / 60000)} 分钟，+${hold.pts}／+${e5.pts}。在同一场景停留，等级 4／8／10 分钟：+${s4.pts}／+${s8.pts}／+${s10.pts}，每守住一次升一级，断一次回到 4 分钟。每看满 ${HOLD_EVERY_MS / 60000} 分钟发一张，保留 ${HOLD_LASTS_MS / 60000} 分钟。`, `Eyes: ${Math.round(hold.ms / 60000)} / ${Math.round(e5.ms / 60000)} min, +${hold.pts} / +${e5.pts}. Stay on one scene, levels 4 / 8 / 10 min: +${s4.pts} / +${s8.pts} / +${s10.pts}, a level up each time you keep one, back to 4 when one breaks. One every ${HOLD_EVERY_MS / 60000} min watched, kept ${HOLD_LASTS_MS / 60000} min.`)
           : tc(`坚持 ${Math.round(hold.ms / 60000)}／${Math.round(e5.ms / 60000)} 分钟，+${hold.pts}／+${e5.pts}。每看满 ${HOLD_EVERY_MS / 60000} 分钟发一张，保留 ${HOLD_LASTS_MS / 60000} 分钟。`, `${Math.round(hold.ms / 60000)} or ${Math.round(e5.ms / 60000)} min of playing, +${hold.pts} / +${e5.pts}. One every ${HOLD_EVERY_MS / 60000} min watched, kept ${HOLD_LASTS_MS / 60000} min.`)}</span></div>`;
       // 2.26.0: Pictures cards, in the same deal, with Slideshow installed
       if (slideshowApi()) h += `<div class="ld-pcard ld-pchold${io ? " ld-off" : ""}" style="--c:var(--sx-cy)"><span class="ld-pkind">${tc("坚持牌", "Hold cards")}</span><span class="ld-pico">${CARD_ICON.pics}</span>` +
         `<span class="ld-pcname">${tc("图片牌", "Pictures")}</span><span class="ld-pmeta">${io ? tc("图片对局没有牌", "No cards in a run of images")
-          : tc(`在 Slideshow 里看本局的图片 ${Math.round(HOLD_KINDS.pics2.ms / 60000)} 或 ${Math.round(HOLD_KINDS.pics5.ms / 60000)} 分钟：+${HOLD_KINDS.pics2.pts}／+${HOLD_KINDS.pics5.pts}。图片达到 ${PICS_CARD_MIN} 张时进入坚持牌组。`, `Watch the run's pictures in Slideshow for ${Math.round(HOLD_KINDS.pics2.ms / 60000)} or ${Math.round(HOLD_KINDS.pics5.ms / 60000)} min: +${HOLD_KINDS.pics2.pts} / +${HOLD_KINDS.pics5.pts}. In the hold deal when there are ${PICS_CARD_MIN} pictures or more.`)}</span></div>`;
+          : tc(`在 Slideshow 里看本局的图片：首次 ${Math.round(HOLD_KINDS.pics2.ms / 60000)} 分钟，之后 ${Math.round(HOLD_KINDS.pics2.ms / 60000)} 或 ${Math.round(HOLD_KINDS.pics4.ms / 60000)} 分钟：+${HOLD_KINDS.pics2.pts}／+${HOLD_KINDS.pics4.pts}。图片达到 ${PICS_CARD_MIN} 张时进入坚持牌组。`, `Watch the run's pictures in Slideshow: ${Math.round(HOLD_KINDS.pics2.ms / 60000)} min the first time, then ${Math.round(HOLD_KINDS.pics2.ms / 60000)} or ${Math.round(HOLD_KINDS.pics4.ms / 60000)} min: +${HOLD_KINDS.pics2.pts} / +${HOLD_KINDS.pics4.pts}. In the hold deal when there are ${PICS_CARD_MIN} pictures or more.`)}</span></div>`;
       h += `<div class="ld-pcard ld-pchold${io ? " ld-off" : ""}" style="--c:var(--sx-or)"><span class="ld-pkind">${tc("竞赛牌", "Race card")}</span><span class="ld-pico">${CARD_ICON.race}</span>` +
         `<span class="ld-pcname">${tc("竞赛", "Race")}</span><span class="ld-pmeta">${io ? tc("图片对局没有牌", "No cards in a run of images")
           : tc(`每局一次，${escapeHtml(raceWhen())}。打出后 ${RACE_MS / 60000} 分钟内完成：+${RACE_WIN}，否则 −${RACE_LOSE}。`, `Once a run, ${escapeHtml(raceWhen())}. Play it, then finish within ${RACE_MS / 60000} min: +${RACE_WIN}, or −${RACE_LOSE}.`)}</span></div>`;
@@ -8254,6 +8566,11 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       if (S.conds && S.conds.skip) h += `<div class="ld-pcard ld-pchold${io ? " ld-off" : ""}" style="--c:var(--sx-or)"><span class="ld-pkind">${tc("跳过牌", "Skip cards")}</span><span class="ld-pico">${COND_ICON.skip}</span>` +
         `<span class="ld-pcname">${tc("跳过牌", "Skip card")}</span><span class="ld-pmeta">${io ? tc("图片对局没有牌", "No cards in a run of images")
           : tc(`每看满 ${SKIP_CARD_EVERY_MS / 60000} 分钟来一张，最多 ${SKIP_CARD_MAX} 张：给跳过次数用尽的场景再补一次，或每张留到出局 +${SKIP_CARD_PTS}。`, `One every ${SKIP_CARD_EVERY_MS / 60000} min watched, ${SKIP_CARD_MAX} at most: one more skip on a scene that is out of them, or +${SKIP_CARD_PTS} each kept to the end.`)}</span></div>`;
+      // 2.29.1 (user: "I dont see the wild card showing as card in your hand in setup mode"):
+      // every scene run but One scene starts with it (the same rule as the tag cards')
+      h += `<div class="ld-pcard ld-pchold${io || none ? " ld-off" : ""}" style="--c:var(--sx-ye)"><span class="ld-pkind">${tc("万能牌", "Wild card")}</span><span class="ld-pico">${WILD_ICON}</span>` +
+        `<span class="ld-pcname">${tc("万能牌", "Wild card")}</span><span class="ld-pmeta">${io ? tc("图片对局没有牌", "No cards in a run of images") : none ? tc("单一场景：这一盘没有万能牌", "One scene: no Wild card in this run")
+          : tc(`打开一个局外的场景，评分需 ${WILD_MIN_RATING / 10}/10 或更高。打出后看满 ${CARD_RECHARGE_MS / 60000} 分钟恢复，和标签牌一样。`, `Opens a scene from outside the run, one you rated ${WILD_MIN_RATING / 10}/10 or more. Back ${CARD_RECHARGE_MS / 60000} min watched after you play it, like a tag card.`)}</span></div>`;
       h += list.map((x, i) => {
         const n = !t ? undefined : by && !cardCounts.failed ? (by[x.id] || 0) : by ? undefined : null;
         const off = n === 0 || none || io;
@@ -8570,7 +8887,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       if (!term) { results = []; renderResults(); return; }
       timer = setTimeout(async () => {
         const mine = ++seq;
-        try { const r = await searchTargets(S.kind, term); if (mine === seq) { results = r; renderResults(); } }
+        try { const r = await searchTargetsByScenes(S.kind, term); if (mine === seq) { results = r; renderResults(); } }
         catch (e) { err(tc(`搜索失败：${e.message}`, `Search failed: ${e.message}`)); }
       }, 180);
     });
@@ -8815,7 +9132,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       // 2.12: Toy in charge without Intiface Sync 1.49 is shown off and adds nothing
       const C = setupConds();
       const heat = io ? 0 : heatOf(C, S.goal);
-      const free = conditions().filter((c) => c.noHeat && condApplies(c, S.goal));
+      const free = conditions().filter((c) => c.noHeat && condApplies(c, S.goal) && (!c.with || S.conds[c.with]));
       $("conds").innerHTML = conditions().filter((c) => !c.noHeat && condApplies(c, S.goal) && (!c.with || S.conds[c.with])).map((c) => {
         // 2.22: Blind Journey only with Toy in charge on, and an Intiface Sync that can
         const na = c.needs === "goon" && (!goonApi() || (c.k === "blindj" && !blindApi()));
@@ -8887,12 +9204,12 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       const howOpen = !!$("howscore").querySelector("details[open]");
       const formulaText = tc(`分数：观看分钟数 × 10，每次跳过 −5（最多扣一半）`, `Score: watched minutes × 10, −5 per skip (at most half)`) +
         `${S.goal === "edge" ? tc(`，每次 O −100，加时分钟 × 10，超出目标的其它分钟 × ${PAST_PTS}（最多 ${PAST_CAP_MS / 60000}）`, `, −100 per O, overtime minutes × 10, other minutes past the target × ${PAST_PTS} (up to ${PAST_CAP_MS / 60000})`) : ""}，` +
-        tc(`每张新图片 +1（最多 ${PICS_MAX}），每张保留的坚持牌 +30（停留 +40 / +100，图片 +${HOLD_KINDS.pics2.pts} / +${HOLD_KINDS.pics5.pts}），每张标签牌上的标记 +${TAG_MATCH_PTS}，`, `+1 per new picture viewed (up to ${PICS_MAX}), +30 per hold card kept (Stay +40 / +100, Pictures +${HOLD_KINDS.pics2.pts} / +${HOLD_KINDS.pics5.pts}), +${TAG_MATCH_PTS} per tag card's marker, `) +
+        tc(`每张新图片 +1（最多 ${PICS_MAX}），每张保留的坚持牌 +30（停留 +${HOLD_KINDS.stay4.pts} / +${HOLD_KINDS.stay8.pts} / +${HOLD_KINDS.stay10.pts}，图片 +${HOLD_KINDS.pics2.pts} / +${HOLD_KINDS.pics4.pts}），每张标签牌上的标记 +${TAG_MATCH_PTS}，`, `+1 per new picture viewed (up to ${PICS_MAX}), +30 per hold card kept (Stay +${HOLD_KINDS.stay4.pts} / +${HOLD_KINDS.stay8.pts} / +${HOLD_KINDS.stay10.pts}, Pictures +${HOLD_KINDS.pics2.pts} / +${HOLD_KINDS.pics4.pts}), +${TAG_MATCH_PTS} per tag card's marker, `) +
         tc(`竞赛 +${RACE_WIN} 或 −${RACE_LOSE}，`, `the Race +${RACE_WIN} or −${RACE_LOSE}, `) +
         (tgt && duoOf(tgt) ? tc(`锁定牌每分钟 +${LOCKIN_PER_MIN}（只算被锁定的那一位，最多 ${LOCKIN_CAP_MS / 60000}），保留再加 +${LOCKIN_KEEP}，`, `the Lock in +${LOCKIN_PER_MIN} a minute on the one locked in (up to ${LOCKIN_CAP_MS / 60000}) and +${LOCKIN_KEEP} kept, `) : "") +
         `${C.skip ? tc(`每张保留的跳过牌 +${SKIP_CARD_PTS}，`, `+${SKIP_CARD_PTS} per skip card kept, `) : ""}${C.eyes ? tc("每离开 2 秒 −1，", "−1 per 2 s away, ") : ""}` +
         tc(`出局 +100，`, `+100 for getting out, `) +
-        tc(`热度 ${heat} × ${heatMult(heat)}`, `× ${heatMult(heat)} for heat ${heat}`) +
+        tc(`热度 ${heat} × ${heatMult(heat)}，锁定者的观看占比 × 0.5 到 1.1`, `× ${heatMult(heat)} for heat ${heat}, × 0.5 to 1.1 for how much of the locked time you watched`) +
         (nv.nov > 0 ? tc(`，新意 × ${Math.round((1 + nv.nov) * 100) / 100}。`, `, × ${Math.round((1 + nv.nov) * 100) / 100} for novelty.`) : tc("。这个出局方式最近 5 盘里没出现的条件每项加 3%（最多 15%）。", ". Each condition not in your last 5 runs of this way out adds 3% (up to 15%)."));
       const rcl = (l, v, cls) => `<div class="ld-rcline"><span>${l}</span><b class="${cls}">${v}</b></div>`;
       $("formula").innerHTML = (onT ? rcl(tc(`要在 ${escapeHtml(tgt.name)} 上超过`, `To beat on ${escapeHtml(tgt.name)}`), onT.toLocaleString(), "ld-gold") : "") +
@@ -9099,7 +9416,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   function openHistory(data, into) {
     if (!into && hasPage) { pageTab = "history"; showPage(); return; }
     let { list, stats } = data;
-    let filter = "all", q = "", shown = PAGE;
+    let filter = "all", q = "", shown = PAGE, dev = "";
     const html = `
       <div class="ld-head"><h3>${into ? "" : `<button class="ld-back" data-a="back" aria-label="${tc("返回", "Back")}">←</button> `}${tc("你的历史", "Your history")}</h3>
         <button class="ld-link ld-danger" data-a="clear">${TRASH} ${tc("清空历史", "Clear history")}</button></div>
@@ -9115,6 +9432,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
         <button class="ld-chip" data-r="edge">${tc("边缘", "Edge")}</button>
         <div class="ld-search ld-small">${SEARCH}<input data-a="q" placeholder="${tc("名称", "Name")}" autocomplete="off"></div>
       </div>
+      <div class="ld-filters ld-devfilters" data-a="devs" role="group" aria-label="Toy"></div>
       <div data-a="list"></div>
       <div data-a="learn"></div>
       <div class="ld-foot">${tc(`只保留最近 ${HISTORY_MAX} 局。总计统计全部。`, `Your latest ${HISTORY_MAX} lockdowns are kept. Totals count all of them.`)}</div>`;
@@ -9125,7 +9443,14 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     const render = () => {
       $("tiles").innerHTML = tilesHtml(stats, list);
       $("total").textContent = tc(`${stats.done + stats.gaveUp} 局 · 累计锁定 ${fmtDuration(stats.totalMs)}`, `${stats.done + stats.gaveUp} lockdowns · ${fmtDuration(stats.totalMs)} locked in total`);
-      const matching = filterEntries(list, filter, q);
+      // 2.28.0: the toys runs were played with, as chips (none: no row)
+      const ds = devCounts(list.filter(isEntry)), noDev = list.filter((e) => isEntry(e) && !devNames(e).length).length;
+      if (dev && dev !== "none" && !ds.some((d) => d.n === dev)) dev = "";
+      const dc = ds.length ? [["", tc("任意玩具", "Any toy"), ""], ...ds.map((d) => [d.n, devShort(d.n) || d.n, d.k]), ...(noDev ? [["none", tc("没有玩具", "No toy"), ""]] : [])] : [];
+      $("devs").hidden = !dc.length;
+      $("devs").innerHTML = dc.map(([d, l, k]) => `<button class="ld-chip${d === dev ? " ld-on" : ""}" data-dev="${escapeHtml(d)}" aria-pressed="${d === dev}"` +
+        `${d && d !== "none" ? ` title="${escapeHtml(d)}"` : ""}>${k ? devIcon(k) : ""}${escapeHtml(l)}</button>`).join("");
+      const matching = filterEntries(list, filter, q, dev);
       const groups = groupByMonth(matching);
       const now = Date.now();
       // 2.16 (user: "the history panel could be also like a table")
@@ -9140,11 +9465,16 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     const update = (d) => { list = d.list; stats = d.stats; render(); };
 
     $("back")?.addEventListener("click", () => openStart());
-    box.querySelectorAll(".ld-chip").forEach((c) => c.addEventListener("click", () => {
+    box.querySelectorAll(".ld-chip[data-r]").forEach((c) => c.addEventListener("click", () => {
       filter = c.dataset.r; shown = PAGE;
-      box.querySelectorAll(".ld-chip").forEach((x) => x.classList.toggle("ld-on", x === c));
+      box.querySelectorAll(".ld-chip[data-r]").forEach((x) => x.classList.toggle("ld-on", x === c));
       render();
     }));
+    $("devs").addEventListener("click", (ev) => {
+      const c = ev.target && ev.target.closest ? ev.target.closest("[data-dev]") : null;
+      if (!c) return;
+      dev = c.dataset.dev; shown = PAGE; render();
+    });
     $("q").addEventListener("input", () => { q = $("q").value; shown = PAGE; render(); });
     $("q").addEventListener("keydown", (ev) => ev.stopPropagation());
     wireRows($("list"), update, () => list);
@@ -9311,7 +9641,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       }, (e) => { log(`Most watched not read: ${e.message}`, "error"); });
   }
   function renderBoard(box, data) {
-    const s = { goal: "all", period: "all", more: false, open: null };
+    const s = { goal: "all", period: "all", more: false, open: null, dev: "" };
     const top = (data.stats && data.stats.top) || [], list = data.list || [];
     const byId = new Map(list.filter((e) => e && e.id).map((e) => [String(e.id), e]));
     const runs = boardRows(top, "all").map((x) => boardEntry(x, byId.get(String(x.id))));
@@ -9345,7 +9675,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       const now = Date.now();
       box.innerHTML = boardHtml(top, list, data.stats, s, now, lbPics, notReadHtml(data), lbPerfs);
       wireDots(box);
-      askPics(boardView(top, { goal: s.goal, period: s.period, more: true, now, list }));
+      askPics(boardView(top, { goal: s.goal, period: s.period, more: true, now, list, dev: s.dev }));
       askPerfs();
     };
     box.addEventListener("click", (ev) => {
@@ -9356,6 +9686,8 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       if (g) { s.goal = g.dataset.g; s.open = null; s.more = false; draw(); return; }
       const p = t.closest("[data-p]");
       if (p) { s.period = p.dataset.p; s.open = null; s.more = false; draw(); return; }
+      const dv = t.closest("[data-dev]");   // 2.28.0
+      if (dv) { s.dev = dv.dataset.dev; s.open = null; s.more = false; draw(); return; }
       if (t.closest('[data-a="lbmore"]')) { s.more = true; draw(); return; }
       if (t.closest('[data-a="lbpmore"]')) { s.pmore = true; draw(); return; }
       if (t.closest('[data-a="lbstart"]')) { pageTab = "new"; renderPage(); return; }
@@ -9807,6 +10139,8 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     if (lock) { closeModal(); return; }  // another device's lock arrived meanwhile
     lock = newLock(t, under, S, how, baseO, Date.now(), undefined, groups);
     if (t.media !== "images") { lock.hand = newHand(cardTags); if (picsCard) lock.hand.pk = 1; if (S.cards) lock.cardSet = S.cards; }
+    // 2.29.0: the Wild card, ready at once (One scene stays on its scene)
+    if (lock.hand && !(lock.rules && lock.rules.one)) lock.hand.wild = { at: 0, ids: [], o: {}, n: 0 };
     if (nv.nov > 0) { lock.nov = nv.nov; lock.novK = nv.ks; }
     // a lock to a performer clears their shown-card count (a pick, not a pass)
     if (t.kind === "performer") {
@@ -9819,6 +10153,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     writeState(lock);
     closeModal();
     sound("start");
+    loopPace(true);                // 2.27.8: the loop back to 250 ms at once
     enforce(true);
     pushLock();
     renderPage();
@@ -9964,6 +10299,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
           : `<div><span>${tc("盯着画面", "Eyes on screen")}</span><b><span class="ld-clean" title="${tc("从未移开视线", "Never looked away")}">${tc("干净", "clean")}</span></b></div>`) : ""}
         <div><span>${tc("出局", "Got out")}</span><b>+${sc.out}</b></div>
         <div class="ld-mline"><span>${FLAME} ${tc("热度", "Heat")} ${sc.heat}</span><b>× ${sc.mult}</b></div>
+        ${sc.focusR !== null ? `<div class="ld-mline"><span>${tc(`锁定者的观看占比：${escapeHtml(focusText(sc.focusR, entry.ms))}`, `Watched of locked: ${escapeHtml(focusText(sc.focusR, entry.ms))}`)}</span><b>× ${sc.focus}</b></div>` : ""}
         ${sc.nov > 0 ? `<div class="ld-mline"><span>${tc(`新颖度：${escapeHtml(novNames(entry.novK).join(", ") || "新条件")}`, `Novelty: ${escapeHtml(novNames(entry.novK).join(", ") || "new conditions")}`)}</span><b>× ${Math.round((1 + sc.nov) * 100) / 100}</b></div>` : ""}
         <div class="ld-total"><span>${tc("分数", "Score")}</span><b class="ld-gold">${sc.total.toLocaleString()}</b></div>
         <div class="ld-place" data-a="place">${tc("保存中…", "Saving…")}</div></div>` : "";
@@ -10058,6 +10394,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   // A lock started on another device, or one that replaced ours.
   function adopt(remote) {
     lock = remote;
+    loopPace(true);                // 2.27.8: started on another device: the loop back to 250 ms at once
     toyCtl.follow(lock);           // 2.12: a run that replaced ours ends the toy started for it
     confirmedId = remote.id;
     writeState(lock);
@@ -10156,7 +10493,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   let bar = null, veil = null;
 
   function navHeight() {
-    const nav = document.querySelector(".top-nav");
+    const nav = firstOf(document, NAV_SELS);     // 2.33.0 (B2)
     return (nav && nav.offsetHeight) || 50;
   }
 
@@ -10425,23 +10762,23 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     const L = lock, now = Date.now();
     const done = holdDone && now - holdDone.at < HOLD_SHOW_MS ? holdDone : null;
     const noCards = tc(`还没有牌：每观看 ${HOLD_EVERY_MS / 60000} 分钟发一张坚持牌。`, `No cards yet: a hold card comes every ${HOLD_EVERY_MS / 60000} minutes watched.`);
-    const foot = tc(`每观看 ${HOLD_EVERY_MS / 60000} 分钟发一张坚持牌，可保留 ${HOLD_LASTS_MS / 60000} 分钟；标签牌在游玩后 ${CARD_RECHARGE_MS / 60000} 分钟恢复${skipFoot()}。`, `A hold card every ${HOLD_EVERY_MS / 60000} min watched, kept ${HOLD_LASTS_MS / 60000} min; a tag card comes back ${CARD_RECHARGE_MS / 60000} min after you play it${skipFoot()}.`);
+    const foot = tc(`每观看 ${HOLD_EVERY_MS / 60000} 分钟发一张坚持牌，可保留 ${HOLD_LASTS_MS / 60000} 分钟；${hand && hand.wild ? "标签牌或万能牌" : "标签牌"}在游玩后 ${CARD_RECHARGE_MS / 60000} 分钟恢复${skipFoot()}。`, `A hold card every ${HOLD_EVERY_MS / 60000} min watched, kept ${HOLD_LASTS_MS / 60000} min; a ${hand && hand.wild ? "tag or Wild card" : "tag card"} comes back ${CARD_RECHARGE_MS / 60000} min after you play it${skipFoot()}.`);
     if (!page) {
       let h = "";
       h += raceRow(hand, now, false);
       h += lockRow(hand, false);   // 2.27.0
       if (hand.hold && HOLD_KINDS[hand.hold.k]) {
         const k = HOLD_KINDS[hand.hold.k], d = Math.min(k.ms, holdSpent(hand.hold, w));
-        h += `<div class="ld-crow ld-con" style="--c:var(--sx-cy)"><span class="ld-cico">${holdIcon(hand.hold.k)}</span><span class="ld-ctxt"><b>${escapeHtml(k.name)}: holding</b>` +
-          `<small>${escapeHtml(fmtClock(k.ms - d))} of ${k.pics ? "pictures" : "playing"} left · +${k.pts}${k.stay ? " · on this scene" : ""}</small></span><i class="ld-cbar" style="width:${Math.round((d / k.ms) * 100)}%"></i></div>`;
+        h += `<div class="ld-crow ld-con" style="--c:var(--sx-cy)"><span class="ld-cico">${holdIcon(hand.hold.k)}</span><span class="ld-ctxt"><b>${tc(`${k.name}：坚持中`, `${k.name}: holding`)}</b>` +
+          `<small>${tc(`${escapeHtml(fmtClock(k.ms - d))} ${k.pics ? "图片" : "播放"}剩余 · +${k.pts}${k.stay ? " · 就在这个场景" : ""}`, `${escapeHtml(fmtClock(k.ms - d))} of ${k.pics ? "pictures" : "playing"} left · +${k.pts}${k.stay ? " · on this scene" : ""}`)}</small></span><i class="ld-cbar" style="width:${Math.round((d / k.ms) * 100)}%"></i></div>`;
       } else if (done) {
         h += `<div class="ld-crow ld-c${done.t}" style="--c:var(--sx-${done.t === "kept" ? "gr" : "re"})"><span class="ld-cico">${done.t === "kept" ? TICK_SVG : X_SVG}</span>` +
-          `<span class="ld-ctxt"><b>${done.t === "kept" ? `Kept · +${done.pts}` : done.k === "stay" || done.k === "pics" ? "Lost" : "Broken"}</b><small>${done.t === "kept" ? "before heat, in the score"
-            : done.k === "stay" ? "another scene was opened; no points lost" : done.k === "pics" ? "the slideshow was closed; no points lost" : "you looked away; no points lost"}</small></span></div>`;
+          `<span class="ld-ctxt"><b>${done.t === "kept" ? tc(`守住 · +${done.pts}`, `Kept · +${done.pts}`) : done.k === "stay" || done.k === "pics" ? tc("错失", "Lost") : tc("中断", "Broken")}</b><small>${done.t === "kept" ? tc("热度前计入，在分数里", "before heat, in the score")
+            : done.k === "stay" ? tc("时间未到就打开了别的场景；没有扣分", "another scene was opened; no points lost") : done.k === "pics" ? tc("时间未到就关掉了幻灯片；没有扣分", "the slideshow was closed; no points lost") : tc("你移开了视线；没有扣分", "you looked away; no points lost")}</small></span></div>`;
       }
       h += hand.holds.map((c, i) => { const k = HOLD_KINDS[c.k] || HOLD_KINDS.eyes, left = c.until - w;
         return `<button class="ld-crow" data-hold="${i}"${hand.hold ? " disabled" : ""} title="${escapeHtml(k.text)}" style="--c:var(--sx-cy)"><span class="ld-cico">${holdIcon(c.k)}</span>` +
-          `<span class="ld-ctxt"><b>${escapeHtml(k.stay || k.pics ? k.name : `${k.name} · ${Math.round(k.ms / 60000)} min`)}</b><small${left < SOON_MS ? ' class="ld-soon"' : ""}>${k.stay ? "on one scene · " : k.pics ? "in Slideshow · " : ""}expires in ${minTxt(left)}</small></span>` +
+          `<span class="ld-ctxt"><b>${escapeHtml(k.stay || k.pics ? k.name : `${k.name} · ${Math.round(k.ms / 60000)} min`)}</b><small${left < SOON_MS ? ' class="ld-soon"' : ""}>${k.stay ? tc("在一个场景上 · ", "on one scene · ") : k.pics ? tc("在幻灯片里 · ", "in Slideshow · ") : ""}${tc(`${minTxt(left)} 后过期`, `expires in ${minTxt(left)}`)}</small></span>` +
           `<span class="ld-go">+${k.pts}</span></button>`; }).join("");
       h += skipCardRow(hand, false);
       h += hand.tags.map((t) => { const left = tagReadyIn(t, w), pic = tagPicOf(t, st), line = tagLine(t, st, L);
@@ -10449,6 +10786,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
           `<span class="ld-cthumb">${pic ? cardPicHtml(pic, t.name) : TAG_ICON}</span><span class="ld-ctxt"><b>${escapeHtml(t.name)}</b>` +
           `<small>${left ? tc(`${minTxt(left)} 后恢复`, `back in ${minTxt(left)}`) : escapeHtml(line || tc("游玩：打开一个带此标签的场景", "play: a scene with this tag"))}</small></span>` +
           (left ? "" : `<span class="ld-go${tagRoundDone(t, st, L) ? " ld-gogrey" : ""}">${tc("游玩", "Play")}</span>`) + `</button>`; }).join("");
+      h += wildCardHtml(hand, w, false);   // 2.29.0
       if (!h) h = `<div class="ld-hint">${noCards}</div>`;
       return `<div class="ld-hand"><div class="ld-pophead"><b>${tc("你的手牌", "Your hand")}</b><span class="ld-hint">${escapeHtml(handNote(hand, w))}</span></div><div class="ld-crows">${h}</div>` +
         `<div class="ld-hint ld-handfoot">${foot}</div></div>`;
@@ -10481,9 +10819,24 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
         `<span class="ld-pcname">${escapeHtml(t.name)}</span><span class="ld-pmeta">${escapeHtml(line)}</span>` +
         `<span class="ld-pfoot">${left ? `<span>${tc(`${minTxt(left)} 后恢复`, `back in ${minTxt(left)}`)}</span><span>${tc("恢复中", "recharging")}</span>` : `<span>${again ? tc("再演一个", "plays one again") : tc("现在打开一个", "opens one now")}</span><span class="ld-play${again ? " ld-gogrey" : ""}">${tc("游玩", "Play")}</span>`}</span>` +
         (left ? `<span class="ld-pline"><i style="width:${Math.round((1 - left / CARD_RECHARGE_MS) * 100)}%"></i></span>` : "") + `</button>`; }).join("");
+    h += wildCardHtml(hand, w, true);   // 2.29.0
     if (!h) h = `<div class="ld-hint">${noCards}</div>`;
     return `<div class="ld-hand ld-handpage"><div class="ld-pcards">${h}</div>` +
       `<div class="ld-hint ld-handfoot">${foot}</div></div>`;
+  }
+  // 2.29.0: the Wild card, a row (popover) or a card (run page); yellow, a star
+  function wildCardHtml(hand, w, page) {
+    if (!hand || !hand.wild) return "";
+    const left = wildReadyIn(hand, w), tip = tc(`打开一个局外、评分 ${WILD_MIN_RATING / 10} 或更高的场景`, `Open a scene rated ${WILD_MIN_RATING / 10} or more from outside the run`);
+    const meta = tc(`局外的一个场景，评分 ${WILD_MIN_RATING / 10}/10 或更高。它的观看时间计入；打出后看满 ${CARD_RECHARGE_MS / 60000} 分钟恢复。`, `A scene from outside the run, rated ${WILD_MIN_RATING / 10}/10 or more. Its watching counts; back ${CARD_RECHARGE_MS / 60000} min after you play it.`);
+    return page
+      ? `<button class="ld-pcard${left ? " ld-pwait" : ""}" data-wild="1"${left ? " disabled" : ""} title="${escapeHtml(tip)}" style="--c:var(--sx-ye)"><span class="ld-pkind">${tc("万能牌", "Wild card")}</span>` +
+        `<span class="ld-pico">${WILD_ICON}</span><span class="ld-pcname">${tc("万能牌", "Wild card")}</span><span class="ld-pmeta">${escapeHtml(meta)}</span>` +
+        `<span class="ld-pfoot">${left ? `<span>${tc(`${minTxt(left)} 后恢复`, `back in ${minTxt(left)}`)}</span><span>${tc("恢复中", "recharging")}</span>` : `<span>${tc("现在打开一个", "opens one now")}</span><span class="ld-play">${tc("游玩", "Play")}</span>`}</span>` +
+        (left ? `<span class="ld-pline"><i style="width:${Math.round((1 - left / CARD_RECHARGE_MS) * 100)}%"></i></span>` : "") + `</button>`
+      : `<button class="ld-crow${left ? " ld-wait" : ""}" data-wild="1"${left ? " disabled" : ""} title="${escapeHtml(tip)}" style="--c:var(--sx-ye)"><span class="ld-cico">${WILD_ICON}</span>` +
+        `<span class="ld-ctxt"><b>${tc("万能牌", "Wild card")}</b><small>${left ? tc(`${minTxt(left)} 后恢复`, `back in ${minTxt(left)}`) : tc(`局外的场景，评分 ${WILD_MIN_RATING / 10}+`, `a scene from outside the run, rated ${WILD_MIN_RATING / 10}+`)}</small></span>` +
+        (left ? "" : `<span class="ld-go">${tc("游玩", "Play")}</span>`) + `</button>`;
   }
   // 2.17: the tag cards' scenes in this run (cardScenes), for their counts:
   // read when the popover or the run page draws them, again after a card is
@@ -10526,7 +10879,8 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   // opened or CARD_NEW_MS has passed: a blink is easy to miss during a scene.
   const CARD_NEW_MS = 2 * 60000;
   let cardNew = {};
-  const SLOT_ICON = { hold: (s) => holdIcon(s.k), skip: () => COND_ICON.skip, tag: () => TAG_ICON, race: () => CARD_ICON.race, lockin: () => CARD_ICON.lockin };
+  const WILD_ICON = line('<path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/>');   // 2.29.0: a star
+  const SLOT_ICON = { hold: (s) => holdIcon(s.k), skip: () => COND_ICON.skip, tag: () => TAG_ICON, race: () => CARD_ICON.race, lockin: () => CARD_ICON.lockin, wild: () => WILD_ICON };
   const slotCls = (s) => `ld-slot ld-s${s.g}${s.on ? " ld-on" : ""}${s.wait ? " ld-wait" : ""}${s.live ? " ld-live" : ""}${s.soon ? " ld-soon" : ""}${s.fresh ? " ld-new" : ""}`;
   function drawSlots(w) {
     const box = bar.querySelector(".ld-slots"), btn = bar.querySelector('[data-a="hand"]');
@@ -10605,10 +10959,11 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     }
     const lb = ev.target.closest && ev.target.closest("[data-lockin]");
     if (lb && !lb.disabled && lock && lock.hand) { ev.stopPropagation(); chooseLockIn(); return; }
-    const b = ev.target.closest && ev.target.closest("[data-hold], [data-ctag], [data-race], [data-skipcard]");
+    const b = ev.target.closest && ev.target.closest("[data-hold], [data-ctag], [data-race], [data-skipcard], [data-wild]");
     if (!b || b.disabled || !lock || !lock.hand) return;
     ev.stopPropagation();
-    if (b.dataset.skipcard !== undefined) {
+    if (b.dataset.wild !== undefined) playWild();   // 2.29.0
+    else if (b.dataset.skipcard !== undefined) {
       // 2.20
       if (useSkipCard(sceneHere())) ldToast(tc("用了跳过牌：本场景可以再跳一次", `Skip card used: one more skip in this scene`), "done");
       else ldToast(tc("跳过牌只用于跳过已用完的场景：先打开一个", "A skip card is for a scene that is out of skips: open one"), "info");
@@ -10680,6 +11035,36 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     } catch (e) { ldToast(tc(`无法打出这张牌：${e.message}`, `The card could not be played: ${e.message}`), "error"); }
     finally { tagBusy = false; }
   }
+  // 2.29.0: the Wild card: a scene rated 8 or more from outside the run
+  let wildBusy = false;
+  async function playWild() {
+    if (!lock || !lock.hand || !lock.hand.wild || wildBusy) return;
+    if (wildReadyIn(lock.hand, lock.watchedMs || 0) > 0) return;
+    if (lock.one && lock.one.id) { ldToast(tc("单一场景：本局只留在它的场景里", "One scene: this run stays on its scene"), "info"); return; }
+    if (lock.current && stayBlocks("")) { ldToast(tc("坚持到底：先完成这个场景", "Stay to the end: finish this scene first")); return; }
+    wildBusy = true;
+    const L = lock, rated = { rating100: { value: WILD_MIN_RATING - 1, modifier: "GREATER_THAN" } };
+    try {
+      const d = await gql(`query ($a: SceneFilterType, $b: SceneFilterType) {
+                             a: findScenes(scene_filter: $a, filter: { per_page: -1 }) { scenes { id o_counter } }
+                             b: findScenes(scene_filter: $b, filter: { per_page: -1 }) { scenes { id } } }`,
+                          { a: rated, b: { ...sceneFilterFor(L, false), ...rated } }, 60000);
+      if (!lock || lock.id !== L.id) return;
+      const pool = wildPool(d?.a?.scenes ?? [], (d?.b?.scenes ?? []).map((x) => x.id), sceneHere(), wildIds(L));
+      if (!pool.length) { ldToast(tc(`这次没有评分 ${WILD_MIN_RATING / 10} 或更高的局外场景`, `No scene rated ${WILD_MIN_RATING / 10} or more outside this run`), "info"); return; }
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      const was = wildScene(lock);
+      const h = handPlayWild(lock.hand, lock.watchedMs || 0, pick.id, pick.o_counter);
+      if (!h) return;
+      if (was) allowedCache.delete(`${lock.id}:scene:${was}`);
+      handSet(h, true);
+      sound("start");
+      flash(tc(`万能牌：一个评分 ${WILD_MIN_RATING / 10}+ 的局外场景 · ${CARD_RECHARGE_MS / 60000} 分钟后恢复`, `Wild card: a scene rated ${WILD_MIN_RATING / 10}+ from outside the run · back in ${CARD_RECHARGE_MS / 60000} min`));
+      showHand(false);
+      navigate(`/scenes/${pick.id}`);
+    } catch (e) { ldToast(tc(`万能牌没能打出：${e.message}`, `The Wild card could not be played: ${e.message}`), "error"); }
+    finally { wildBusy = false; }
+  }
   // Each tick: holds dealt, expired and passed; a hold being played breaks
   // on a look-away past the grace (on the tab that plays the run's scene).
   let holdAway = 0;
@@ -10702,7 +11087,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       if (here === hand.hold.scene) staySeen = key;
       if (here && here !== hand.hold.scene && staySeen === key) {
         hand = handBreakHold(hand); holdDone = { t: "broken", at: now, k: "stay" };
-        sound("thud"); flash(tc(`${holdName(hk)} 失去：打开了另一个场景`, `${hk.name} lost: another scene was opened`));
+        sound("thud"); flash(tc(`${hk.name} 失去：打开了另一个场景`, `${hk.name} lost: another scene was opened`));
       }
     } else if (hk && hk.pics) {
       // 2.26.0: a Pictures card counts Slideshow's own time (slideshow:viewed)
@@ -10725,7 +11110,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     // earned stays, the end bonus goes
     if (hand.lk && hand.lk.st === "on") {
       const here = sceneHere();
-      if (here && allowedCache.get(`${lock.id}:scene:${here}`) === true && lockBreaks(hand.lk, here, perfsOf("scene", here))) {
+      if (here && here !== wildScene(lock) && allowedCache.get(`${lock.id}:scene:${here}`) === true && lockBreaks(hand.lk, here, perfsOf("scene", here))) {
         const name = hand.lk.name || tc("他们", "them");
         hand = handBreakLock(hand, lockInMs({ ...lock, hand }), now, here);
         lockDone = { at: now };
@@ -10907,7 +11292,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   }
 
   // Says why a page did not open, or what just happened: the suite's one
-  // toast, bottom centre, its left edge in the kind's colour (toastKind).
+  // toast, its dot in the kind's colour (toastKind).
   // 2.3 put it in the body under the bar, so over a fullscreen player
   // ("Skip used", "Snapped", an O counted) it was never seen (audit A8): a
   // fixed child of the body is not painted over a fullscreen element. It
@@ -10918,33 +11303,32 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   // player's top), away from the control bar and its preview; it stays
   // 50 ms a character longer (up to 9 s), and a "done" one is not wiped by
   // the next for 1.5 s (it waits its turn).
-  let toastTimer = null, toastHold = 0, toastNext = null;
+  // 2.27.8 (plan 2026-12-05, 4.4): drawn by the suite's toast (RT.toast: a
+  // close button, held while the pointer is on it), no longer a second
+  // design of Lockdown's own (#ld-toast). The runtime puts it where 2.16
+  // put this one: under the menu bar, which the run's bar covers, and at the
+  // top of a fullscreen player. Kept from here: the kinds (toastKind: none
+  // is a warning), the reading time (toastMs), one message at a time (one
+  // id: the next takes the last one's place) and the done one's 1.5 s.
+  let toastHold = 0, toastNext = null;
   // 2.20 `act` { label, fn }: one button in the toast (it then takes clicks)
   function ldToast(text, kind, act) {
     injectStyles();
-    let t = document.getElementById("ld-toast");
-    if (!t) { t = document.createElement("div"); t.id = "ld-toast"; t.setAttribute("role", "status"); }
-    const host = toastHost(document);
-    if (t.parentNode !== host) host.appendChild(t);
     const k = toastKind(kind), now = Date.now();
     if (now < toastHold && k !== "error") { toastNext = [text, kind, act]; setTimeout(() => { if (toastNext) { const n = toastNext; toastNext = null; ldToast(n[0], n[1], n[2]); } }, toastHold - now + 20); return; }
     toastHold = k === "done" ? now + 1500 : 0;
-    t.style.top = (document.fullscreenElement ? 16 : navHeight() + 10) + "px";
-    t.className = `ld-t-${k} ld-show${act ? " ld-act" : ""}`;
-    t.textContent = text;
-    if (act) {
-      const b = document.createElement("button");
-      b.type = "button"; b.className = "ld-tact"; b.textContent = act.label;
-      b.addEventListener("click", (ev) => { ev.stopPropagation(); t.classList.remove("ld-show", "ld-act"); try { act.fn(); } catch (e) { log(`Toast action failed: ${e.message}`, "error"); } });
-      t.appendChild(b);
-    }
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove("ld-show", "ld-act"), toastMs(k, text) + (act ? 3000 : 0));
+    const r = RT.toast(text, k, { id: "ld", ms: toastMs(k, text) + (act ? 3000 : 0),
+      action: act ? { label: act.label, fn: () => { try { act.fn(); } catch (e) { log(`Toast action failed: ${e.message}`, "error"); } } } : undefined });
+    toastUnderBar(r && r.el);
   }
-  document.addEventListener("fullscreenchange", () => {
-    const t = document.getElementById("ld-toast");
-    if (t && t.parentNode !== toastHost(document)) toastHost(document).appendChild(t);
-  });
+  // Under the run's bar where the runtime did not put it there (toastTopUnderBar);
+  // in fullscreen the stack is in the player and stays at its top, as before.
+  function toastUnderBar(el) {
+    const h = el && el.parentNode;
+    if (!lock || !bar || !h || !h.style || h.parentNode !== document.body || typeof bar.getBoundingClientRect !== "function") return;
+    const top = parseFloat(h.style.top) || 0, want = toastTopUnderBar(top, bar.getBoundingClientRect().bottom);
+    if (want !== top) h.style.top = `${want}px`;
+  }
 
   // The bar's live parts: progress toward the way out, the clock, and the
   // skips left in the scene on screen.
@@ -11125,6 +11509,13 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     // one outside the run (it used to open and quietly break the card); the
     // scene open when it was played (`free`) stays open. Performers that
     // can't be read let it through: the break in handStep still applies.
+    // 2.29.0: the scene a Wild card opened is let through (outside the run on purpose)
+    if (r.check === "scene" && wildScene(lock) === String(r.id)) {
+      allowedCache.set(`${lock.id}:scene:${r.id}`, true);
+      document.body.classList.remove("ld-checking");
+      sceneShown(r.id);
+      return;
+    }
     if (r.check === "scene" && lockedIn(lock) && String(r.id) !== String(lock.hand.lk.free || "")) {
       document.body.classList.add("ld-checking");
       const lseq = ++checkSeq, L0 = lock;
@@ -11305,6 +11696,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       if (lock.toy && toyCtl.live(lock)) lock.toy = { ...lock.toy, ms: (lock.toy.ms || 0) + live };   // 2.12
       // 2.27.0: picture time is watched time (2.5.2), so it goes to the picture's performers too
       creditPw("image", ev.detail.imageId ? String(ev.detail.imageId) : "", live);
+      noteDev(Date.now());   // 2.28.0
       // 2.26.0: and a Pictures card being played counts it as its own time
       const h = lock.hand && lock.hand.hold;
       if (h && HOLD_KINDS[h.k] && HOLD_KINDS[h.k].pics) lock.hand = { ...lock.hand, hold: { ...h, pms: (Number(h.pms) || 0) + live } };
@@ -11593,6 +11985,19 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     if (ids.length) { lock.pw = pwAdd(lock.pw, ids, ms); dirty = true; }
   }
 
+  // 2.28.0: the toys connected while the run counts watched time here
+  // (Funscript Toolkit 1.99's devices(); an older one, or none, adds nothing)
+  let devAt = 0;
+  function noteDev(now) {
+    if (!lock || now - devAt < DEV_EVERY_MS) return;
+    devAt = now;
+    let seen = [];
+    try { const I = window.IntifaceSync; if (I && typeof I.devices === "function") seen = devClean(I.devices()); } catch (_) {}
+    if (!seen.length) return;
+    const next = devAdd(lock.dev, seen);
+    if (JSON.stringify(next) !== JSON.stringify(devClean(lock.dev))) { lock.dev = next; dirty = true; }
+  }
+
   let lastTrack = 0;
   function trackPlayback() {
     const now = Date.now();
@@ -11610,6 +12015,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       // 2.12: and the part of it Goon mode drove, for Toy in charge's heat
       if (lock.toy && toyCtl.live(lock)) lock.toy = { ...lock.toy, ms: (lock.toy.ms || 0) + dt };
       creditPw("scene", id, dt);   // 2.27.0: and to the scene's performers
+      noteDev(now);                // 2.28.0: and the toys connected
       dirty = true;
     }
     if (dirty && now - lastCache > 5000) { lastCache = now; writeState(lock); }
@@ -11987,7 +12393,9 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
 
   // 2.13.0: No fast-forward hides the timeline's preview (previewGuardIn)
   function noFfOn() { return !!(lock && lock.rules && lock.rules.speed && lock.media !== "images"); }
-  function previewGuard(on) { previewGuardIn(document, on); }
+  // 2.27.8: `previewsLeft`, for the loop with no run on (previewLook)
+  let previewsLeft = true;
+  function previewGuard(on) { const n = previewGuardIn(document, on); previewsLeft = !!on || n > 0; }
 
   // "Stay to the end": the scene being watched (`lock.current`) must play to
   // its end before another opens. It becomes current once it plays, and is
@@ -12133,6 +12541,11 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   // Puts this lock into Stash, unless it already ended somewhere (its entry
   // is in the history) or another lock took its place (the next sync adopts
   // that one).
+  // 2.27.8 (plan 2026-12-05, 1.7): a failure went to the console only, so
+  // the other devices stayed unlocked and nobody knew. Said once for a run
+  // until a write gets through (sync tries again every few seconds, as
+  // before); its own id, so the run's messages do not take its place.
+  let pushSaid = null;
   function pushLock() {
     const mine = lock;
     if (!mine) return Promise.resolve();
@@ -12140,8 +12553,15 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
       if (list.some((e) => e && e.id === mine.id)) return {};
       if (active && active.id !== mine.id) return {};
       return { active: active ? mergeLock(active, mine) : mine };
-    }).then((cur) => { if (lock && cur.active && cur.active.id === lock.id) confirmedId = lock.id; })
-      .catch((e) => log(`${tc("锁未能保存到 Stash：", "Lock not saved to Stash:")} ${e.message}`, "error"));
+    }).then((cur) => { pushSaid = null; if (lock && cur.active && cur.active.id === lock.id) confirmedId = lock.id; })
+      .catch((e) => {
+        log(`${tc("锁未能保存到 Stash：", "Lock not saved to Stash:")} ${e.message}`, "error");
+        if (pushSaid === mine.id) return;
+        pushSaid = mine.id;
+        injectStyles();
+        const r = RT.toast(tc(`未保存：${e.message}。Stash 回应前其它设备不会被锁定，正在重试`, `Not saved: ${e.message}. Other devices are not locked until Stash answers; trying again`), "error", { id: "ld-push" });
+        toastUnderBar(r && r.el);
+      });
   }
 
   // Watch time, playheads and skips, merged into Stash's copy now and then.
@@ -12226,15 +12646,35 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>`;
 
+  // 2.27.8 (plan 2026-12-05, 3.4): the entry is held, so the usual call (it
+  // is there) asks the page nothing; the observer on the body calls this
+  // after every change anywhere.
+  const navMiss = { since: 0, said: false };     // 2.33.0 (B2)
+  let navItem = null;
   function ensureNav() {
-    const nav = document.querySelector(".top-nav .navbar-collapse .navbar-nav");
+    if (navItem && navItem.isConnected) {
+      // The entry is written once, but the locale can arrive after it exists:
+      // refresh the label instead of leaving an English one behind.
+      const label = navItem.querySelector("a > span");
+      if (label) label.textContent = tc("锁局", "Lockdown");
+      return;
+    }
+    const nav = firstOf(document, NAV_LIST_SELS);   // 2.33.0 (B2): a fallback, and one line when none is there
+    if (navMissSay(navMiss, !!nav, Date.now())) {
+      console.warn(`[${PLUGIN_ID}] Stash's navigation bar was not found (${NAV_LIST_SELS.join(" | ")}); ` +
+                   "the Lockdown entry is not shown. A Stash update may have renamed it.");
+    }
     if (!nav) return;
-    // The entry is written once, but the locale can arrive after it exists:
-    // refresh the label instead of leaving an English one behind.
-    const label = nav.querySelector(".ld-nav a > span");
-    if (label) { label.textContent = tc("锁局", "Lockdown"); return; }
+    const have = nav.querySelector(".ld-nav");
+    if (have) {
+      navItem = have;
+      const label = have.querySelector("a > span");
+      if (label) label.textContent = tc("锁局", "Lockdown");
+      return;
+    }
     injectStyles();
     const item = document.createElement("div");
+    navItem = item;
     item.className = "nav-link ld-nav col-4 col-sm-3 col-md-2 col-lg-auto";
     const a = document.createElement("a");
     a.href = "#";
@@ -12303,6 +12743,7 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     // sync could adopt it again from Stash before the end's write landed
     if (!next && lock) endedIds.add(lock.id);
     lock = changed ? next : mergeLock(next, lock);
+    if (lock) loopPace(true);       // 2.27.8: started in another tab: the loop back to 250 ms at once
     toyCtl.follow(lock);            // 2.12: ended or replaced in another tab: so is the toy started here
     if (changed) { resetChecks(); confirmedId = null; pagePrefill = null; renderPage(); }
     if (lock) enforce(true); else clearBar();
@@ -12336,19 +12777,34 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
   let queued = false;
   new MutationObserver(() => {
     if (queued) return;
+    // 2.27.8: with no run on and the nav entry in place there is nothing to do;
+    // 2.33.0 (L1): nor during a run while the bar is in the page (domChangeWork)
+    if (!domChangeWork(!!lock, !!(navItem && navItem.isConnected), !!(bar && bar.isConnected))) return;
     queued = true;
     // A timer, not requestAnimationFrame: rAF never fires in a hidden tab.
-    setTimeout(() => { queued = false; guard("nav", ensureNav); if (lock) { guard("bar", renderBar); guard("cards", scanCards); } }, 80);
+    setTimeout(() => {
+      queued = false;
+      const w = domChangeWork(!!lock, !!(navItem && navItem.isConnected), !!(bar && bar.isConnected));
+      if (w && w.nav) guard("nav", ensureNav);
+      if (w && w.bar) guard("bar", renderBar);
+    }, 80);
   }).observe(document.body, { childList: true, subtree: true });
 
   // 2.12.1: each part on its own (guard): one that throws (the bar, the
   // toy, pictures) no longer stops the watching, the O's or the saves after it
-  setInterval(() => {
+  // 2.27.8 (plan 2026-12-05, 3.4): every 250 ms only while a run is on;
+  // with none, every 2 s (loopMs), and the previews are not looked for once
+  // none are left to give back. The first tick after a run ends still comes
+  // at 250 ms (the pace is set after it), so the toy and the previews are
+  // let go as fast as before. A run that starts sets the pace itself
+  // (loopPace(true) in the start, adopt and the storage listener).
+  function loopTick() {
     guard("nav", ensureNav);
     guard("sync", () => sync(false));
     guard("toy", () => toyCtl.follow(lock));   // 2.12: Goon mode never outlives the run it was started for
-    guard("previews", () => previewGuard(noFfOn()));   // 2.13.0: and put back once no such run is on
+    if (previewLook(lock, previewsLeft)) guard("previews", () => previewGuard(noFfOn()));   // 2.13.0: and put back once no such run is on
     guard("eyes", eyesCheck);                  // 2.13.0: Eyes on screen
+    loopPace(!!lock);
     if (!lock) return;
     guard("enforce", () => enforce(false));
     guard("watch", trackPlayback);
@@ -12359,7 +12815,9 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     guard("markers", checkMarkers);
     guard("cards", scanCards);
     guard("save", () => saveProgress(false));
-  }, 250);
+  }
+  const loopPace = loopPacer(loopTick, (f, ms) => setInterval(f, ms), (t) => clearInterval(t));
+  loopPace(!!lock);
 
   ensureNav();
   if (lock) enforce(true);
