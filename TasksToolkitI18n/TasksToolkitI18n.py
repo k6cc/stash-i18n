@@ -99,7 +99,7 @@ except ImportError:          # Windows: no scheduler there (it needs fork)
     fcntl = None
 
 PLUGIN_ID = "TasksToolkitI18n"
-PLUGIN_VERSION = "0.9.3"
+PLUGIN_VERSION = "0.10.1-1"
 EVENTS_MAX = 100          # the newest events kept, oldest dropped
 STEPS_MAX = 40            # steps kept per run
 RUNS_MAX = 50             # routines with a run on record
@@ -196,6 +196,62 @@ def write_atomic(path, text):
         raise
 
 
+def lock_take_over(path, stale_s):
+    """A lock file left by a killed process, taken over (audit 2026-12-10,
+    G4-D5; Suite Data 1.2.0, Tasks Toolkit 0.10.0: the same function in both,
+    check_shared compares them). Returns True when the stale lock is gone and
+    the caller may try to create its own.
+
+    Before, the check (old enough, same holder) and the removal were two
+    steps: two waiting writers could both judge the same stale lock, one
+    removed it and created its own, and the other then removed that fresh
+    lock too, so both wrote on the same base revision. Now the lock is moved
+    aside with os.rename, which only one taker can do to a given file, and
+    the moved file is checked afterwards: if it is not the stale one judged
+    (someone took over and locked in between), it is put back."""
+    try:
+        with open(path, "r", encoding="ascii", errors="replace") as f:
+            seen = f.read()
+        if time.time() - os.path.getmtime(path) <= stale_s:
+            return False
+    except OSError:
+        return False
+    aside = "%s.%d-%s.stale" % (path, os.getpid(), binascii.hexlify(os.urandom(4)).decode("ascii"))
+    try:
+        os.rename(path, aside)
+    except OSError:
+        return False
+    try:
+        with open(aside, "r", encoding="ascii", errors="replace") as f:
+            got = f.read()
+        old = time.time() - os.path.getmtime(aside) > stale_s
+    except OSError:
+        got, old = None, False
+    if got == seen and old:
+        try:
+            os.remove(aside)
+        except OSError:
+            pass
+        return True
+    # a live writer's lock: back where it was, unless a lock is there again
+    # (os.link refuses to replace a file; rename would on POSIX)
+    try:
+        os.link(aside, path)
+    except FileExistsError:
+        pass
+    except OSError:
+        if not os.path.exists(path):
+            try:
+                os.rename(aside, path)
+            except OSError:
+                pass
+    try:
+        os.remove(aside)
+    except OSError:
+        pass
+    return False
+
+
 class Lock(object):
     """One writer at a time: a lock file created exclusively. One left
     behind by a killed process is taken over after LOCK_STALE_S.
@@ -229,15 +285,9 @@ class Lock(object):
                 os.close(fd)
                 return self
             except FileExistsError:
-                try:
-                    seen = self.holder()
-                    # still the same holder right before the take-over, so a
-                    # lock someone else just took over is not removed too
-                    if time.time() - os.path.getmtime(self.path) > LOCK_STALE_S and self.holder() == seen:
-                        os.remove(self.path)
-                        continue
-                except OSError:
-                    pass
+                # 1.2.0 / 0.10.0 (G4-D5): moved aside and checked, not removed
+                if lock_take_over(self.path, LOCK_STALE_S):
+                    continue
                 if time.time() > deadline:
                     raise RuntimeError("the notes are busy; try again")
                 time.sleep(0.03)
@@ -1164,6 +1214,10 @@ Q_ID_DEFAULTS = """{ configuration { defaults { identify { sources { source { st
 # list; 0.32's input takes it). Asked for first; an older Stash refuses the
 # field, so the query without it follows (id_defaults).
 Q_ID_DEFAULTS_G = Q_ID_DEFAULTS.replace("includeMalePerformers", "includeMalePerformers performerGenders")
+# 0.10.0 (audit 2026-12-10, G4-B1): a Stash that has dropped the deprecated
+# includeMalePerformers refuses both queries above, and the safe Identify was
+# then refused for want of the user's settings: a third without it
+Q_ID_DEFAULTS_NG = Q_ID_DEFAULTS.replace("includeMalePerformers", "performerGenders")
 Q_ID_SCENES = "query ($f: SceneFilterType) { findScenes(filter: { per_page: -1 }, scene_filter: $f) { scenes { id } } }"
 ID_FILTER = {"is_missing": "stash_id", "NOT": {"is_missing": "phash"}}
 ID_FIELDS = ("title", "code", "details", "director", "urls", "date", "studio", "performers", "tags", "stash_ids")
@@ -1202,10 +1256,10 @@ AP_STEPS = (
 )
 STEPS = {
     "scan": {"name": "Scan new files", "q": Q_SCAN, "i": {"rescan": False, "scanGenerateCovers": True, "scanGeneratePhashes": True}, "heavy": True},
-    "genfast": {"name": "Generate covers and phashes", "q": Q_GENERATE, "i": {"covers": True, "phashes": True, "overwrite": False}, "heavy": True},
+    "genfast": {"name": "Generate covers and phashes", "q": Q_GENERATE, "i": {"covers": True, "phashes": True, "markers": True, "markerScreenshots": True, "markerImagePreviews": False, "overwrite": False}, "heavy": True},
     "identify": {"name": "Identify, empty fields only", "q": Q_IDENTIFY, "special": "identify", "heavy": True},
     "autotag": {"name": "Auto tag", "special": "autotag", "heavy": False},
-    "previews": {"name": "Generate previews and sprites", "q": Q_GENERATE, "i": {"previews": True, "sprites": True, "overwrite": False}, "heavy": True},
+    "previews": {"name": "Generate previews and sprites", "q": Q_GENERATE, "i": {"previews": True, "sprites": True, "markers": True, "markerScreenshots": True, "markerImagePreviews": False, "overwrite": False}, "heavy": True},
     "cleangen": {"name": "Clean generated files", "q": Q_CLEANGEN, "heavy": False,
                  "i": {"blobFiles": True, "sprites": True, "screenshots": True, "transcodes": True, "markers": True, "imageThumbnails": True, "dryRun": False}},
     "optimise": {"name": "Optimise database", "q": Q_OPTIMISE, "heavy": True},
@@ -1290,10 +1344,14 @@ def safe_identify_input(endpoints, ids, defaults):
         "options": {
             "fieldOptions": [{"field": f, "strategy": "MERGE", "createMissing": False} for f in ID_FIELDS],
             "setCoverImage": False, "setOrganized": False, "skipMultipleMatches": True, "skipSingleNamePerformers": True,
-            "includeMalePerformers": False if o.get("includeMalePerformers") is False else True,
         },
         "sceneIDs": [str(x) for x in (ids or [])],
     }
+    # 0.10.0 (G4-B1): includeMalePerformers only to a Stash that still has it
+    # (its settings name it, or name neither field: an older Stash); one that
+    # answered only performerGenders would refuse the whole Identify for it
+    if "includeMalePerformers" in o or "performerGenders" not in o:
+        out["options"]["includeMalePerformers"] = False if o.get("includeMalePerformers") is False else True
     # 0.6.5: the user's genders, when their Identify has some (the newer
     # field; includeMalePerformers stays for a Stash older than 0.27)
     g = [x for x in (o.get("performerGenders") or []) if isinstance(x, str) and re.match(r"^[A-Z_]{1,30}$", x)]
@@ -1305,11 +1363,17 @@ def safe_identify_input(endpoints, ids, defaults):
 def id_defaults(q):
     """The user's Identify defaults, with performerGenders when this Stash
     has it; None when neither query answers."""
-    for qq in (Q_ID_DEFAULTS_G, Q_ID_DEFAULTS):
+    for qq in (Q_ID_DEFAULTS_G, Q_ID_DEFAULTS_NG, Q_ID_DEFAULTS):
         try:
             d = (((q(qq) or {}).get("configuration") or {}).get("defaults")) or {}
             if "identify" in d:
-                return d.get("identify")
+                idf = d.get("identify")
+                # 0.10.0 (G4-B1): this Stash has no includeMalePerformers; options that came back empty
+                # must not make safe_identify_input send it (the whole Identify would be refused)
+                if qq is Q_ID_DEFAULTS_NG and isinstance(idf, dict):
+                    o = idf.get("options") if isinstance(idf.get("options"), dict) else {}
+                    idf = dict(idf, options=dict(o, performerGenders=o.get("performerGenders") or []))
+                return idf
         except Exception:
             pass
     return None
@@ -2757,6 +2821,19 @@ def sched_ensure(conn, root, args):
     return dict(sched_status(root), startedNow=ready)
 
 
+def with_ap(out, root):
+    """0.9.4 (plan 2026-12-05, 3.2): the scheduler's answer carries
+    Autopilot's state as `ap`, what autopilot_status answers, so the page
+    asks once where it asked twice (each ask starts a Python process). An
+    answer without it is still a good one."""
+    if not isinstance(out, dict):
+        return out
+    try:
+        return dict(out, ap=ap_status(root))
+    except Exception:
+        return out
+
+
 def run(args, conn, q=None):
     root = data_root(conn)
     path = notes_path(root)
@@ -2796,9 +2873,9 @@ def run(args, conn, q=None):
         return scan_done(root, clean(args.get("job"), 20))
     # 0.4.0: Stash's scheduler
     if mode == "scheduler":
-        return sched_ensure(conn, root, args)
+        return with_ap(sched_ensure(conn, root, args), root)
     if mode == "scheduler_status":
-        return sched_status(root)
+        return with_ap(sched_status(root), root)
     if mode == "scheduler_stop":
         return sched_stop(root)
     # 0.6.0: Autopilot's switch
@@ -2813,9 +2890,29 @@ def run(args, conn, q=None):
     raise ValueError("unknown mode")
 
 
+def read_input():
+    """The plugin's input from Stash. Stash writes UTF-8, but Python on
+    Windows reads a pipe in the ANSI code page (cp1252), which garbled every
+    non-Latin text that came in (forum, Performers Toolkit #68: Japanese
+    aliases saved as mojibake). Logs go out as UTF-8 for the same reason: a
+    Japanese name in a log line could not be written in cp1252."""
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    try:
+        raw = sys.stdin.buffer.read()
+    except AttributeError:
+        raw = sys.stdin.read()
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    return json.loads(raw or "{}")
+
+
 def main():
     try:
-        inp = json.loads(sys.stdin.read() or "{}")
+        inp = read_input()
     except Exception:
         inp = {}
     try:

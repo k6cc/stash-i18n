@@ -30,7 +30,7 @@
   window.__TasksToolkitI18nLoaded = true;
 
   // ==================== i18n ====================
-  var PLUGIN_VERSION = '0.9.3-1';
+  var PLUGIN_VERSION = '0.10.1-1';
   var _intlLocale = '';
   var _afterLocale = [];        // locale 到达后要重绘的东西（导航入口、面板）
   function tc(zh, en) {
@@ -293,8 +293,11 @@
   const CAT = {
     scan: { name: "Scan new files", sub: "New and changed files, with their covers and phashes", src: "Stash", heavy: true, icon: "scan", c: "bl",
       q: Q.scan, input: () => ({ rescan: false, scanGenerateCovers: true, scanGeneratePhashes: true }) },
-    genfast: { name: "Generate covers and phashes", sub: "Only scenes missing them; previews off", src: "Stash", heavy: true, icon: "gen", c: "bl",
-      q: Q.generate, input: () => ({ covers: true, phashes: true, overwrite: false }) },
+    // 0.9.6 (user): both generate steps also make the markers' previews
+    // (the .mp4 Markers Toolkit checks for, and the still); overwrite off,
+    // so only markers without one cost anything
+    genfast: { name: "Generate covers and phashes", sub: "Only what is missing: covers, phashes, marker previews; scene previews off", src: "Stash", heavy: true, icon: "gen", c: "bl",
+      q: Q.generate, input: () => ({ covers: true, phashes: true, markers: true, markerScreenshots: true, markerImagePreviews: false, overwrite: false }) },
     identify: { name: "Identify, empty fields only", sub: "Stash-box fingerprints; scenes with a phash and no stash-box link", src: "Stash", heavy: true, icon: "find", c: "bl",
       q: Q.identify, special: "identify" },
     // 0.2.0: only the folders of what was added since the last Auto tag
@@ -303,8 +306,8 @@
     // part does not answer the step is skipped (a 9-hour run is worse)
     autotag: { name: "Auto tag", sub: "Performer, studio and tag names found in the paths of what was added since the last Auto tag; adds only", src: "Stash", heavy: false, icon: "tag", c: "bl",
       q: Q.autotag, special: "autotag" },
-    previews: { name: "Generate previews and sprites", sub: "Only scenes missing them; takes hours", src: "Stash", heavy: true, long: true, icon: "gen", c: "bl",
-      q: Q.generate, input: () => ({ previews: true, sprites: true, overwrite: false }) },
+    previews: { name: "Generate previews and sprites", sub: "Only what is missing, marker previews too; takes hours", src: "Stash", heavy: true, long: true, icon: "gen", c: "bl",
+      q: Q.generate, input: () => ({ previews: true, sprites: true, markers: true, markerScreenshots: true, markerImagePreviews: false, overwrite: false }) },
     cleangen: { name: "Clean generated files", sub: "Generated files nothing uses any more", src: "Stash", heavy: false, icon: "clean", c: "bl",
       q: Q.cleangen, input: () => ({ blobFiles: true, sprites: true, screenshots: true, transcodes: true, markers: true, imageThumbnails: true, dryRun: false }) },
     optimise: { name: "Optimise database", sub: "Stash answers slowly while it runs", src: "Stash", heavy: true, locks: true, icon: "bolt", c: "bl", q: Q.optimise },
@@ -406,7 +409,10 @@
       options: {
         fieldOptions: ID_FIELDS.map((f) => ({ field: f, strategy: "MERGE", createMissing: false })),
         setCoverImage: false, setOrganized: false, skipMultipleMatches: true, skipSingleNamePerformers: true,
-        includeMalePerformers: o.includeMalePerformers === false ? false : true,
+        // 0.10.0 (audit 2026-12-10, G4-B1): includeMalePerformers only to a Stash that still has it (its
+        // settings name it, or name neither field: an older Stash); one that answered only performerGenders
+        // would refuse the whole Identify for it
+        ...("includeMalePerformers" in o || !("performerGenders" in o) ? { includeMalePerformers: o.includeMalePerformers === false ? false : true } : {}),
         // 0.6.5: the user's genders, when their Identify has some (the newer
         // field; includeMalePerformers stays for a Stash older than 0.27)
         ...(genders.length ? { performerGenders: genders } : {}),
@@ -1328,7 +1334,8 @@
   const apTaken = (routines) => (routines || []).filter((r) => r && r.apOff && !r.on && r.sched && r.sched.freq !== "hand");
   // What the switch going off did, in words
   // 0.6.9 (audit 2026-11-10): the tab in the address (?tab=), other parameters kept
-  const TAB_KEYS = ["overview", "routines", "viewer"];
+  // 0.9.5 (plan 2026-12-05, Settings tab): + settings, the last tab (it was a sheet behind a gear)
+  const TAB_KEYS = ["overview", "routines", "viewer", "settings"];
   const tabOf = (search) => { const t = new URLSearchParams(search || "").get("tab") || ""; return TAB_KEYS.includes(t) ? t : ""; };
   function tabUrl(loc, tab) {
     const q = new URLSearchParams((loc && loc.search) || "");
@@ -1350,6 +1357,30 @@
     const q = !o.visible ? (o.mine && o.busy ? 30000 : Infinity) : o.mine || o.page ? (o.quiet ? 12000 : 0) : 10000;
     const data = !o.mine ? Infinity : !o.visible ? 5 * 60000 : o.page ? (o.busy ? 10000 : 30000) : o.busy ? 15000 : 5 * 60000;
     return { q, data };
+  }
+  // 0.9.4 (plan 2026-12-05, 3.2): how often Autopilot's switch is read from
+  // the server (a Python start each time; it was every 30 s on every page of
+  // the runner tab). o: { visible, idle, mine, page, on (the switch is on),
+  // running (something runs or waits, here or in Stash's queue) }. Never
+  // from a hidden tab, away, or a tab that neither runs things nor shows the
+  // page; 30 s while the page is open, the switch is on or something runs;
+  // else 5 min. The scheduler's answer at page load and when the page opens
+  // carries the state too (loadSched), so those cost no call of their own.
+  const AP_POLL_MS = 30000;
+  const AP_SLOW_MS = 5 * 60000;
+  function apPollEvery(o) {
+    if (!o || !o.visible || o.idle || !(o.mine || o.page)) return Infinity;
+    return o.page || o.on || o.running ? AP_POLL_MS : AP_SLOW_MS;
+  }
+  // ...and whether it is time. o: { every, now, at (the last answer or ask),
+  // wait (until then the scheduler's answer at load is waited for), ap }.
+  // Switched off with a time it comes back by itself: asked once that time
+  // has passed, whatever the pace.
+  function apPollDue(o) {
+    if (!(o.every < Infinity) || o.now < (o.wait || 0)) return false;
+    if (o.now - (o.at || 0) >= o.every) return true;
+    const back = o.ap && !o.ap.on ? +o.ap.backAt || 0 : 0;
+    return !!back && o.now >= back && (o.at || 0) < back;
   }
   // 0.7.0 (forum 2026-11-09, Tasks Toolkit #2: Stash did not log out after
   // its Maximum session age). Stash renews its session cookie on every
@@ -1375,11 +1406,11 @@
   }
 
   if (window.__TasksToolkitI18nTest) {
-    window.__TasksToolkitI18nTestHooks = { schedDays, WEEK, dayMatch, scanOpts, scanWords, inLibrary, extKits, extKey, EXT_SUB, tabOf, tabUrl, readEvery, idleAfter, idleNow, IDLE_MAX_MS, IDLE_MIN_MS, PLUGIN_VERSION, DATA_KEYS, CAT, Q, KITS, KIT_STEPS, stepServer, ORDER, catOf, stepName, safeOrder, safeIdentifyInput, idEndpoints, identifyRisks, ID_FIELDS, ID_FILTER,
+    window.__TasksToolkitI18nTestHooks = { navMissing, schedDays, WEEK, dayMatch, scanOpts, scanWords, inLibrary, extKits, extKey, EXT_SUB, tabOf, tabUrl, readEvery, idleAfter, idleNow, IDLE_MAX_MS, IDLE_MIN_MS, PLUGIN_VERSION, DATA_KEYS, CAT, Q, KITS, KIT_STEPS, stepServer, ORDER, catOf, stepName, safeOrder, safeIdentifyInput, idEndpoints, identifyRisks, ID_FIELDS, ID_FILTER,
       GUARDS, heavyJob, classifyDesc, inNight, gate, firstReady, parseHM, nextRun, lastDue, dueState, schedWords, cronLine, readData, writeData, normRoutine,
       routineSteps, enqueue, enqueueRoutine, moveItem, pushHist, finishCur, histFilter, histCounts, timePerPlugin, lastOk, estimate, overview, recommend,
       applyRecommended, serverScript, stepBody, shSafe, kitServer, verAtLeast, autotagTitle, navPlan, shq, slugOf, fmtDur, fmtAgo, fmtWhen, HIST_MAX, GRACE_MS, LONG_MS, suiteData, lockFree,
-      tickOn, nextTicks, serverHist, SCAN_STALE_MS, fmtNext, schedLine, keepAliveScript, AP_STEPS, apEvery, apNext, apState, apOffWords, jobLeft, leftWords, navInfo, jobName, starterRoutines, sheetEsc, apTaken, overviewScan, ROUTINE_AP, KIT_SAVES, RT };
+      tickOn, nextTicks, serverHist, SCAN_STALE_MS, fmtNext, schedLine, keepAliveScript, AP_STEPS, apPollEvery, apPollDue, AP_POLL_MS, AP_SLOW_MS, apEvery, apNext, apState, apOffWords, jobLeft, leftWords, navInfo, jobName, starterRoutines, sheetEsc, apTaken, overviewScan, ROUTINE_AP, KIT_SAVES, RT };
     return;
   }
 
@@ -1457,7 +1488,7 @@
   try { prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") || {}; } catch (_) { prefs = {}; }
   const setPref = (k, v) => { prefs[k] = v; try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (_) {} };
   const S = {
-    tab: ["overview", "routines", "viewer"].includes(prefs.tab) ? prefs.tab : "overview",
+    tab: TAB_KEYS.includes(prefs.tab) ? prefs.tab : "overview",
     data: null, dataAt: 0, dataErr: "", lib: null, libAt: 0, libErr: "", loading: false,
     queue: [], queueAt: 0, queueErr: "", why: {}, kits: {}, kitVer: {}, notes: null, notesErr: "", server: "", sched: null, schedErr: "",
     hf: "all", hmore: 10, fold: {}, open: {}, sheet: null, armed: null, armTimer: 0, force: "", missed: [],
@@ -1516,9 +1547,19 @@
   // 0.6.5: performerGenders (Stash 0.27+) asked for first; an older Stash
   // refuses the field, so the query without it follows
   const ID_DEFAULTS_QG = ID_DEFAULTS_Q.replace("includeMalePerformers", "includeMalePerformers performerGenders");
+  // 0.10.0 (G4-B1): a Stash that dropped includeMalePerformers refuses both; the third asks without it
+  const ID_DEFAULTS_QNG = ID_DEFAULTS_Q.replace("includeMalePerformers", "performerGenders");
   async function readIdDefaults() {
-    for (const q of [ID_DEFAULTS_QG, ID_DEFAULTS_Q]) {
-      try { const x = await gql(q); if (x && x.configuration && x.configuration.defaults) return x.configuration.defaults.identify || null; } catch (_) {}
+    for (const q of [ID_DEFAULTS_QG, ID_DEFAULTS_QNG, ID_DEFAULTS_Q]) {
+      try {
+        const x = await gql(q);
+        if (x && x.configuration && x.configuration.defaults) {
+          const idf = x.configuration.defaults.identify || null;
+          // 0.10.0 (G4-B1): as id_defaults: a Stash without includeMalePerformers never gets it, even with empty options
+          if (q === ID_DEFAULTS_QNG && idf && typeof idf === "object") { const o = isObj(idf.options) ? idf.options : {}; return { ...idf, options: { ...o, performerGenders: o.performerGenders || [] } }; }
+          return idf;
+        }
+      } catch (_) {}
     }
     return null;
   }
@@ -1597,7 +1638,12 @@
         return writeData(mine, d);
       });
       if (m) { S.data = readData(m); S.dataAt = Date.now(); render(); }
-    } catch (e) { log(`starter routines: ${e.message}`); }
+    } catch (e) {
+      // 0.9.4 (plan 2026-12-05, 1.7): said in the toast (it reached only the console), and tried again the next
+      // time the library is read; saveFailed says the same failure at most once a minute
+      S.seeded = false;
+      saveFailed("saved", tc("起始例程", "the starter routines"), e);
+    }
   }
   // What each toolkit's last scan left to do (its connector's summary, the
   // hub's contract): read after the counts, each on its own, so a slow one
@@ -1632,8 +1678,16 @@
   // 0.4.0: Stash's scheduler. `scheduler` starts it unless it runs (then it
   // only answers its state); `scheduler_status` only reads.
   const tzNow = () => { let name = ""; try { name = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (_) {} return { name, offset: -new Date().getTimezoneOffset() }; };
+  // 0.9.4 (plan 2026-12-05, 3.2): the server part's answer carries Autopilot's state (`ap`), so the page load and
+  // the page opening need no autopilot_status call of their own. Not kept when the switch was used meanwhile.
   async function loadSched(start) {
-    try { S.sched = await serverOp(start ? "scheduler" : "scheduler_status", start ? { tz: tzNow() } : {}); S.schedErr = ""; }
+    const seq = apSeq;
+    try {
+      const r = await serverOp(start ? "scheduler" : "scheduler_status", start ? { tz: tzNow() } : {});
+      const { ap, ...sched } = r && typeof r === "object" ? r : {};
+      S.sched = r && typeof r === "object" ? sched : r; S.schedErr = "";
+      if (ap && typeof ap === "object" && seq === apSeq && !apBusy) { apKeep(ap); renderNav(); }
+    }
     catch (e) { S.schedErr = e.message; }
     return S.sched;
   }
@@ -1642,19 +1696,21 @@
   // for plugins). Cheap: it answers at once when the scheduler runs. Its own
   // window flag, so the SPA's navigation never asks twice.
   function ensureScheduler() {
-    if (window.__TasksToolkitI18nSchedAsked) return;
+    if (window.__TasksToolkitI18nSchedAsked) { apWait = 0; return; }
     window.__TasksToolkitI18nSchedAsked = true;
-    loadSched(true).then((st) => { if (st && st.startedNow) log("scheduler started"); if (pageEl) render(); }, () => {});
+    // 0.9.4: Autopilot's switch waits for this answer (apWait); without one it asks by itself at the next tick
+    loadSched(true).then((st) => { apWait = 0; if (st && st.startedNow) log("scheduler started"); if (pageEl) render(); }, () => { apWait = 0; });
   }
 
   // ═══ Autopilot's switch (0.6.0) ════════════════════════════════════════════
-  // Read every 30 s by this browser's runner tab (or the page) while it is
-  // visible, a Python call each time, and shared with the other tabs through
+  // Read by this browser's runner tab (or the page) while it is visible, a
+  // Python call each time, and shared with the other tabs through
   // localStorage; a click reads it at once. (0.6.0 to 0.8.x: the browser's
   // own queue followed the switch; 0.9.0 lets that hold go, see apSyncHold.)
   const AP_KEY = "TasksToolkitI18nAp";
-  const AP_POLL_MS = 30000;
-  let apAt = 0, apBusy = false;
+  // apSeq: counts the switch's own writes, so an answer asked for before one is not kept after it.
+  // apWait: until then the tick leaves the first read to the scheduler's answer (asked 2.5 s after load).
+  let apAt = 0, apBusy = false, apSeq = 0, apWait = Date.now() + 10000;
   function apShared() {
     try { const v = JSON.parse(localStorage.getItem(AP_KEY) || "null"); return v && Date.now() - (v.seen || 0) < 120000 ? v : null; } catch (_) { return null; }
   }
@@ -1667,7 +1723,8 @@
     if (apBusy || (!force && Date.now() - apAt < AP_POLL_MS)) return S.ap;
     apBusy = true;
     apAt = Date.now();
-    try { apKeep(await serverOp("autopilot_status")); }
+    const seq = apSeq;
+    try { const r = await serverOp("autopilot_status"); if (seq === apSeq) apKeep(r); }
     catch (e) { S.apErr = e.message; }
     apBusy = false;
     return S.ap;
@@ -1687,6 +1744,7 @@
   }
   async function apSwitch(on) {
     const was = apNow();
+    apSeq++;
     S.ap = { ...(was || {}), on, held: !on, cur: on ? (was && was.cur) || null : null, at: Date.now() };
     apAt = Date.now();
     renderNav(); render();
@@ -1697,7 +1755,8 @@
     const cur = S.data && S.data.runner && S.data.runner.cur;
     const keep = !on && cur && cur.job && cur.src && cur.src.t === "routine" ? String(cur.job) : "";
     try { r = await serverOp("autopilot", keep ? { on: on ? "1" : "0", keep } : { on: on ? "1" : "0" }); }
-    catch (e) { S.ap = was; renderNav(); render(); toast(tc(`Autopilot 没能打开：${e.message}`, `Autopilot not switched: ${e.message}`), "error"); return; }
+    catch (e) { apSeq++; S.ap = was; renderNav(); render(); toast(tc(`Autopilot 没能打开：${e.message}`, `Autopilot not switched: ${e.message}`), "error"); return; }
+    apSeq++;
     apKeep(r);
     if (!S.data) { try { await loadData(); } catch (_) {} }
     await apSyncHold(r);
@@ -1707,7 +1766,8 @@
     else toast(tc(`Autopilot 已打开。${apState(apNow(), S.queue, Date.now()).line.replace(/^已打开[，,]?但?/, "")}你的例程仍然优先。`, `Autopilot on: ${apState(apNow(), S.queue, Date.now()).line.replace(/^On[^.]*\. /, "")} Your routines still go first.`), "done");
   }
   async function apSet(args) {
-    try { apKeep(await serverOp("autopilot_set", args)); render(); }
+    apSeq++;
+    try { const r = await serverOp("autopilot_set", args); apSeq++; apKeep(r); render(); }
     catch (e) { toast(e.message, "error"); }
   }
 
@@ -1881,9 +1941,12 @@
         }
       }
       if (mine) shareView();
-      // 0.6.0: Autopilot's switch, every 30 s by the tab that runs things or shows the page (not while away)
+      // 0.6.0: Autopilot's switch, by the tab that runs things or shows the page (not while away)
+      // 0.9.4 (plan 2026-12-05): at apPollEvery's pace, not every 30 s on every page
       if ((mine || pageEl) && visible && !idle) {
-        await loadAp(false);
+        const ap0 = apNow();
+        const every = apPollEvery({ visible, idle, mine, page: !!pageEl, on: !!(ap0 && ap0.on), running: busy || cur || live(S.queue).length > 0 || !!(ap0 && ap0.cur) });
+        if (apPollDue({ every, now: Date.now(), at: apAt, wait: apWait, ap: ap0 })) await loadAp(true);
         if (mine && S.data && !S.dataErr) await apSyncHold(S.ap);
       }
       if (pageEl) render(true);
@@ -1950,7 +2013,7 @@
       const d = await serverOp("autotag_done", { job: c.atJob });
       if (!d.ok || !d.more) return false;
       r = await serverOp("autotag_run");
-    } catch (e) { log(e.message); return false; }
+    } catch (e) { saveFailed("saved", tc("自动打标签的下一批", "Auto tag's next part"), e); return false; }
     if (!r || r.nothing || !r.job) return false;
     await save((d) => {
       if (!d.runner.cur || d.runner.cur.id !== c.id) return null;
@@ -1962,9 +2025,11 @@
   function end(c, result, note) {
     // 0.2.0: Auto tag on the new folders ended well: the server part moves its
     // mark (only for that job), so the next one starts from here
-    if (result === "ok" && c.atJob) serverOp("autotag_done", { job: c.atJob }).catch((e) => log(e.message));
+    // 0.9.4 (plan 2026-12-05, 1.7): a mark not moved is said in the toast (it reached only the console): the
+    // next run would start from the old mark again
+    if (result === "ok" && c.atJob) serverOp("autotag_done", { job: c.atJob }).catch((e) => saveFailed("saved", tc("自动打标签进行到哪", "where Auto tag got to"), e));
     // 0.8.0: a Scan of what is new ended well: its mark moves, so the next one starts from here
-    if (result === "ok" && c.scJob) serverOp("scan_done", { job: c.scJob }).catch((e) => log(e.message));
+    if (result === "ok" && c.scJob) serverOp("scan_done", { job: c.scJob }).catch((e) => saveFailed("saved", tc("扫描新文件进行到哪", "where the Scan of new files got to"), e));
     return save((d) => (d.runner.cur && d.runner.cur.id === c.id ? finishCur(d, result, note, Date.now()) : null)).then(() => {
       if (result !== "ok") toast(`${endWords(c.k, result, note)}${tc("。", ".")}`, result === "failed" ? "error" : "warn");
     }).catch((e) => saveFailed("written to History", stepName(c.k), e));
@@ -2125,6 +2190,8 @@
     list: '<path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/>',
     marker: '<path d="M4 2.5h8v11l-4-3-4 3z"/>',
     sliders: '<path d="M2.5 4h7M12.5 4h1M11 2.5v3M2.5 8h1M6.5 8h7M5 6.5v3M2.5 12h7M12.5 12h1M11 10.5v3"/>',
+    // 0.9.5: Performers Toolkit's cog, for the Settings tab (the suite's one Settings tab look)
+    cog: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2"/>',
   };
   const ic = (n, st) => `<svg class="tt-ic" viewBox="0 0 16 16" aria-hidden="true"${st ? ` style="${st}"` : ""}>${ICON[n] || ICON.list}</svg>`;
   const tok = (c) => (c ? `var(--sx-${c})` : "var(--sx-tx1b)");
@@ -2158,9 +2225,10 @@
 
   // ═══ The page ══════════════════════════════════════════════════════════════
 
-  const TABS = [["overview", "Overview", "shield", "gr", "1"], ["routines", "Routines", "routine", "bl", "2"], ["viewer", "Running", "tasks", "cy", "3"]];
+  // 0.9.5 (plan 2026-12-05): Settings is the last tab, cog, green, key 4, as in every toolkit
+  const TABS = [["overview", "Overview", "shield", "gr", "1"], ["routines", "Routines", "routine", "bl", "2"], ["viewer", "Running", "tasks", "cy", "3"], ["settings", "Settings", "cog", "gr", "4"]];
   // 冻结表：TABS 仍是位置数组（id / 图标 / 主色 / 快捷键不动），只把标签按 key 取中文
-  const TABS_ZH = { overview: "总览", routines: "例程", viewer: "运行中" };
+  const TABS_ZH = { overview: "总览", routines: "例程", viewer: "运行中", settings: "设置" };
   const tabLabel = (k, l) => tc(TABS_ZH[k] || l, l);
   let lastHtml = "";
   function render(soft) {
@@ -2173,11 +2241,10 @@
     if (S.dataErr && !S.data) body = `<div class="tt-card tt-empty"><b>${tc("Tasks Toolkit 读不到自己的数据", "Tasks Toolkit could not read its data")}</b><span>${esc(S.dataErr)}</span>
       <button class="tt-btn" data-a="reload">${ic("refresh")}${tc("重试", "Try again")}</button></div>`;
     else if (!S.data) body = `<div class="tt-load">${tc("正在读取你的任务…", "Reading your tasks…")}<div class="tt-lbar"><i></i></div></div>`;
-    else body = S.tab === "routines" ? routinesHtml(now) : S.tab === "viewer" ? viewerHtml(now) : overviewHtml(now);
+    else body = S.tab === "routines" ? routinesHtml(now) : S.tab === "viewer" ? viewerHtml(now) : S.tab === "settings" ? settingsHtml(now) : overviewHtml(now);
     const html = `<div class="tt" data-tab="${S.tab}">
       <div class="tt-head"><h1 class="tt-title">${ic("tasks")}${tc("任务", "Tasks")}</h1><span class="tt-read">${readLine(now)}</span>
-        <div class="tt-tabs" role="tablist" aria-label="${tc("任务", "Tasks")}">${TABS.map(([k, l, i, c, key]) => `<button class="tt-tab${S.tab === k ? " on" : ""}" role="tab" id="tt-tab-${k}" aria-controls="tt-panel" aria-selected="${S.tab === k}" tabindex="${S.tab === k ? 0 : -1}" style="--tc:var(--sx-${c})" data-tab="${k}" title="${tabLabel(k, l)} (${key})">${ic(i)}${tabLabel(k, l)}</button>`).join("")}</div>
-        ${S.data ? `<button class="tt-btn tt-gear" data-a="settings" title="${tc("对 Stash 轻一点、Autopilot 夜间行为、Stash 的调度器", "Go easy on Stash, Autopilot at night, Stash's scheduler")}">${ic("sliders")}<span class="tt-glabel">${tc("设置", "Settings")}</span></button>` : ""}</div>
+        <div class="tt-tabs" role="tablist" aria-label="${tc("任务", "Tasks")}">${TABS.map(([k, l, i, c, key]) => `<button class="tt-tab${S.tab === k ? " on" : ""}" role="tab" id="tt-tab-${k}" aria-controls="tt-panel" aria-selected="${S.tab === k}" tabindex="${S.tab === k ? 0 : -1}" style="--tc:var(--sx-${c})" data-tab="${k}" title="${tabLabel(k, l)} (${key})">${ic(i)}${tabLabel(k, l)}</button>`).join("")}</div></div>
       <div id="tt-panel" role="tabpanel" aria-labelledby="tt-tab-${S.tab}">${missedHtml(now)}${idleHtml()}
       ${body}</div></div>`;
     if (soft && html === lastHtml) return;
@@ -2186,8 +2253,6 @@
     pageEl.innerHTML = html;
     refocus(pageEl, fk);
     showPickedTab(pageEl);
-    // 0.9.0: the Settings sheet shows what the page knows (the scheduler's state, Autopilot's switch)
-    if (S.sheet && S.sheet.kind === "settings") renderSheet();
   }
   // Design review 2026-11-25: the page and its sheets are redrawn whole (the
   // 3 s tick redraws when a time or a percentage changed), which dropped the
@@ -2397,26 +2462,26 @@
       <a class="tt-btn tt-sm" href="${esc(r.go)}" data-go="${esc(r.go)}">${esc(r.goLabel || tc("查看", "Review"))}${ic("arrow", "width:12px;height:12px")}</a></div>`;
   }
   // 0.9.0: the guards, Autopilot's night switch and the scheduler, out of
-  // the page into one Settings sheet (the gear by the tabs)
-  function settingsSheet() {
-    const G = S.data.guards, ap = apNow(), now = Date.now(), L = schedLine(S.sched, now, S.schedErr), armStop = S.armed === "schedstop";
-    return `<div class="tt-sheet" role="dialog" aria-modal="true" aria-label="${tc("设置", "Settings")}">
-      <div class="tt-ch">${ic("gauge", "color:var(--sx-or);width:18px;height:18px")}<b>${tc("设置", "Settings")}</b><div class="tt-grow"></div><button class="tt-x" data-a="close" aria-label="${tc("关闭", "Close")}">${ic("x")}</button><kbd>Esc</kbd></div>
-      <h3 class="tt-sth">${tc("对 Stash 轻一点", "Go easy on Stash")}</h3>
-      <div class="tt-guards">${tog("oneHeavy", G.oneHeavy, tc("同一时间只跑一个重任务", "One heavy task at a time"))}
+  // the page into one Settings sheet (the gear by the tabs). 0.9.5 (plan
+  // 2026-12-05, the user: "in tasks toolkit it is a separate button"): the
+  // sheet is the last tab now, its three parts as cards in the page's own
+  // look; the same controls (data-a guard, maxq, apauto, schedstart,
+  // schedstop, keep), so sharedAct saves them as before, and the page's
+  // tick redraws them (the scheduler's state, Autopilot's switch).
+  function settingsHtml(now) {
+    const G = S.data.guards, ap = apNow(), L = schedLine(S.sched, now, S.schedErr), armStop = S.armed === "schedstop";
+    const card = (id, icon, c, title, body) => `<section class="tt-card tt-lane tt-set" style="--c:var(--sx-${c})" aria-labelledby="tt-set-${id}"><div class="tt-laneh">${ic(icon)}<h2 id="tt-set-${id}">${title}</h2></div>${body}</section>`;
+    return `<div class="tt-one tt-sets">${card("easy", "gauge", "or", tc("对 Stash 轻一点", "Go easy on Stash"), `<div class="tt-guards">${tog("oneHeavy", G.oneHeavy, tc("同一时间只跑一个重任务", "One heavy task at a time"))}
         ${tog("holdPlay", G.holdPlay, tc("本浏览器有场景播放时暂停", "Pause while a scene plays in this browser"))}
         <div class="tt-numrow" role="group" aria-label="${tc("Stash 队列中最多排几项", "Jobs queued in Stash, at most")}">${tc("Stash 队列中最多排", "Jobs queued in Stash, at most")}<span class="tt-grow"></span>
           <button class="tt-ib" data-a="maxq" data-d="-1" aria-label="${tc("减少", "Fewer")}">${ic("down")}</button><span class="tt-gnum">${fmtN(G.maxQueue)}</span><button class="tt-ib" data-a="maxq" data-d="1" aria-label="${tc("增加", "More")}">${ic("up")}</button></div>
         ${tog("night", G.night, tc(`重活只在 ${pad2(G.from)}:00 到 ${pad2(G.to)}:00 之间`, `Heavy work only between ${pad2(G.from)}:00 and ${pad2(G.to)}:00`))}</div>
-      <p class="tt-note">${tc("重活：扫描、生成、识别、优化。", "Heavy: scan, generate, identify, optimise.")}</p>
-      <h3 class="tt-sth">Autopilot</h3>
-      <div class="tt-guards">${tog2("apauto", !!(ap && ap.autoOn === true), tc("如果我关掉它，01:00 会自动重新打开", "Back on by itself at 01:00 if I leave it off"))}</div>
-      <h3 class="tt-sth">${tc("Stash 的调度器", "Stash's scheduler")}</h3>
-      <div class="tt-sched${L.ok ? " ok" : L.wait ? "" : " bad"}">${ic(L.ok ? "check" : L.wait ? "clock" : "warn")}<span class="tt-grow">${esc(L.text)}${L.warn ? `<em>${esc(L.warn)}</em>` : ""}</span>
+      <p class="tt-note">${tc("重活：扫描、生成、识别、优化。", "Heavy: scan, generate, identify, optimise.")}</p>`)}
+      ${card("ap", "bolt", "or", "Autopilot", `<div class="tt-guards">${tog2("apauto", !!(ap && ap.autoOn === true), tc("如果我关掉它，01:00 会自动重新打开", "Back on by itself at 01:00 if I leave it off"))}</div>`)}
+      ${card("sched", "server", "gr", tc("Stash 的调度器", "Stash's scheduler"), `<div class="tt-sched${L.ok ? " ok" : L.wait ? "" : " bad"}">${ic(L.ok ? "check" : L.wait ? "clock" : "warn")}<span class="tt-grow">${esc(L.text)}${L.warn ? `<em>${esc(L.warn)}</em>` : ""}</span>
         ${L.start ? `<button class="tt-btn tt-sm tt-go" data-a="schedstart">${ic("play", "width:12px;height:12px")}${tc("启动", "Start")}</button>` : ""}
         ${L.ok ? `<button class="tt-btn tt-sm tt-dangerl${armStop ? " armed" : ""}" data-a="schedstop">${armStop ? tc("再点一次停止", "Click again to stop") : tc("停止", "Stop")}</button>` : ""}</div>
-      <button class="tt-link" data-a="keep">${tc("Stash 重启后保持运行（可选）", "Keep it running after Stash restarts (optional)")}</button>
-      <div class="tt-foot"><span class="tt-grow"></span><button class="tt-btn" data-a="close">${tc("完成", "Done")}</button></div></div>`;
+      <button class="tt-link" data-a="keep">${tc("Stash 重启后保持运行（可选）", "Keep it running after Stash restarts (optional)")}</button>`)}</div>`;
   }
   const tog = (k, on, label) => `<button class="tt-tog${on ? " on" : ""}" aria-pressed="${!!on}" data-a="guard" data-k="${k}"><i></i>${esc(label)}</button>`;
   // 0.4.0: "Stash" (runs by itself, the scheduler) or "This browser"; the
@@ -2653,7 +2718,7 @@
     if (!sheetEl || !S.sheet) return;
     const keep = document.activeElement && sheetEl.contains(document.activeElement) ? document.activeElement.getAttribute("data-f") : null;
     const fk = keep ? null : focusKey(sheetEl);   // design review 2026-11-25: a button keeps the focus too
-    sheetEl.innerHTML = S.sheet.kind === "script" ? scriptSheet() : S.sheet.kind === "keep" ? keepSheet() : S.sheet.kind === "settings" ? settingsSheet() : editSheet();
+    sheetEl.innerHTML = S.sheet.kind === "script" ? scriptSheet() : S.sheet.kind === "keep" ? keepSheet() : editSheet();
     if (keep) { const el = sheetEl.querySelector(`[data-f="${keep}"]`); if (el) { el.focus(); if (el.setSelectionRange && el.value) try { el.setSelectionRange(el.value.length, el.value.length); } catch (_) {} } }
     else refocus(sheetEl, fk);
   }
@@ -2810,7 +2875,6 @@
     const a = t.dataset.a, sh = S.sheet;
     if (!sh) return;
     if (a === "close") { closeSheet(); return; }
-    if (sh.kind === "settings") { await sharedAct(a, t); if (S.sheet && S.sheet.kind === "settings") renderSheet(); return; }
     if (sh.kind === "script" || sh.kind === "keep") {
       if (a === "os") { sh.os = t.dataset.k; setPref("os", sh.os); renderSheet(); }
       else if (a === "script") openScript(t.dataset.id);
@@ -2948,7 +3012,8 @@
     }
     else if (a === "apsw") { const ap = apNow(); apSwitch(!(ap && ap.on)); }
     else if (a === "apskip") apSet({ k, skip: ((apNow() || {}).skip || []).includes(k) ? "0" : "1" });
-    else if (a === "settings") openSheet({ kind: "settings" });
+    // 0.9.5: the Settings sheet is the Settings tab; anything still asking for it opens the tab
+    else if (a === "settings") { setTab("settings"); render(); showTab(); }
     else if (a === "setuphide") { setPref("setupHide", true); render(); toast(tc("已隐藏准备步骤。调度器在「设置」里；例程与 Autopilot 就在本页。", "Set-up steps hidden. Settings has the scheduler; Routines and Autopilot are on this page."), "info"); }
     else if (a === "rowinfo") { S.open[k] = !S.open[k]; render(); }
     else if (a === "scanwhole") { setPref("scanWhole", k === "1"); render(); }
@@ -3001,7 +3066,7 @@
     else if (a === "hf") { S.hf = k; S.hmore = 10; render(); }
     else if (a === "hmore") { S.hmore += 50; render(); }
   }
-  // 0.9.0: what the page and the Settings sheet both do (the guards, Autopilot
+  // 0.9.0: what the page and the Settings sheet both do (0.9.5: the Settings tab) (the guards, Autopilot
   // at night, the scheduler). True when it was one of them.
   async function sharedAct(a, t) {
     const k = t.dataset.k;
@@ -3015,7 +3080,7 @@
     return true;
   }
   // One key listener for the page and its sheets (THEME's keyboard rules):
-  // an open sheet owns the keyboard; on the page 1-3 pick a tab.
+  // an open sheet owns the keyboard; on the page 1-4 pick a tab (0.9.5: 4 is Settings).
   function onKey(ev) {
     // another plugin's panel owns the keyboard (the runtime's owner; an open
     // sheet here claims it for this plugin, so it still gets its keys)
@@ -3177,10 +3242,25 @@
     if (el.getAttribute("aria-checked") !== String(on)) el.setAttribute("aria-checked", String(on));
     if (el.title !== st.title) { el.title = st.title; el.setAttribute("aria-label", st.title); }
   }
+  // 0.10.0 (audit 2026-12-10, G4-B3): Stash's top bar not found where it is looked for (a Stash update that
+  // renamed its classes) is said once in the console, so a missing Tasks entry is not a silent guess. Only
+  // after the page has had 15 s to draw it: every load misses it for a moment while the app mounts.
+  // The state sits on the function (the test hook returns before any later let is set). `what` null: the bar
+  // was found, so the next miss (a page drawn again hours later) counts its 15 s from then.
+  function navMissing(what, now) {
+    const st = navMissing.st || (navMissing.st = { start: null, said: false });
+    if (what === null) { st.start = null; return false; }
+    if (st.start === null) st.start = now;
+    if (st.said || now - st.start < 15000) return false;
+    st.said = true;
+    console.warn(`[TasksToolkit] Stash's top bar (${what}) was not found, so the Tasks entry is not shown; open ${PAGE_PATH} directly.`);
+    return true;
+  }
   function renderNav() {
     let item = document.querySelector(".top-nav .tt-nav:not(.tt-navm)");
     const plan = navPlan(document);
-    if (!plan) return;
+    if (!plan) { navMissing(".top-nav .navbar-buttons or .navbar-nav", Date.now()); return; }
+    navMissing(null);
     // drawn on the left before the right-hand bar was there: move it
     if (item && plan.right !== item.classList.contains("tt-navr")) { item.remove(); item = null; }
     if (!item) {
@@ -3253,7 +3333,8 @@
   };
   // 0.8.1 (Impeccable audit 2026-12-02): the observer watched every change anywhere in Stash (grids, players, other
   // plugins) to keep the nav item; now Stash's nav bar only, found again when Stash draws a new one, and until it
-  // is there the body's direct children (the app mounting)
+  // is there #root's subtree (the app mounting; the body's without #root). 0.10.0 (audit 2026-12-10, G4-Doc2):
+  // this said "the body's direct children", which the code never did; the bar is drawn deep inside #root
   let navEl = null, navObs = null;
   function watchNav() {
     const n = document.querySelector(".top-nav");
@@ -3446,8 +3527,12 @@
       await o.writeConfig(next, opt || {});
       return next;
     }
+    // A "no" is kept only when Stash answered it. 2026-12-05: one failed ask
+    // (Stash busy at load) made Suite Data count as off until a reload, and
+    // every write of that page went to the plugin settings.
     async function useStore() {
-      if (S.inst === null) S.inst = await installed();
+      const w = typeof window !== "undefined" ? window : {};
+      if (S.inst === null || (S.inst === false && !(w.__suiteDataProbe && w.__suiteDataProbe.ok))) S.inst = await installed();
       return S.inst;
     }
     async function read(given) {
@@ -4544,7 +4629,6 @@
    by side, the rest folded */
 .tt-one { width: 100%; max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
 .tt-one > section > .tt-sh h2 { font-size: 15px; font-weight: 650; }
-.tt-gear { display: inline-flex; align-items: center; gap: 6px; }
 .tt-now { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 18px 20px; }
 .tt-now > .tt-grow { flex: 1 1 200px; }
 .tt-nowic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; flex: none; color: var(--sx-cy);
@@ -4586,6 +4670,10 @@
 .tt-lanewarn.info { color: var(--sx-bl-tx); }
 .tt-lanewarn .tt-ic { width: 14px; height: 14px; }
 .tt-lane > .tt-link { margin-top: auto; display: inline-flex; align-items: center; gap: 4px; }
+/* 0.9.5 (plan 2026-12-05): the Settings tab, the old sheet's three parts as cards in one column */
+.tt-sets { gap: 12px; }
+.tt-set > .tt-guards, .tt-set > .tt-sched { width: 100%; box-sizing: border-box; margin: 0; }
+.tt-set .tt-guards .tt-tog.on i { background: var(--sx-cy); }   /* the switches keep the sheet's cyan, not the card's tint */
 .tt-aplist { display: flex; flex-direction: column; gap: 8px; margin-top: -10px; }
 .tt-folds { display: flex; flex-direction: column; gap: 6px; }
 .tt-fd { border-radius: 10px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); }
@@ -4640,8 +4728,6 @@
   .tt-lanes { grid-template-columns: minmax(0, 1fr); }
   .tt-now { padding: 14px; }
   .tt-now .tt-btn.tt-big { width: 100%; justify-content: center; min-height: 46px; }
-  .tt-gear { padding-left: 8px; padding-right: 8px; order: 1; }
-  .tt-gear .tt-glabel { display: none; }
   .tt-tabs { order: 2; }
   .tt-setup li { grid-template-columns: 24px minmax(0, 1fr); }
   .tt-setupa { grid-column: 2; }
