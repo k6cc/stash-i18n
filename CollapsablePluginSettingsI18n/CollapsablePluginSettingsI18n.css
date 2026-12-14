@@ -80,3 +80,41 @@
 [data-csp-anchor] {
   margin-left: var(--csp-toolbar-w, 0) !important;
 }
+
+/* Delete icon: a pseudo-element left of the slider (only for plugins that Stash can uninstall).
+   Clicks are detected by coordinates in JS, so no element is added to Stash's markup. */
+[data-csp-del-on] [data-csp-switch] {
+  margin-left: 2.5rem !important; /* room for the icon, so all sliders stay in one column */
+}
+
+/* Link buttons of the plugin header (e.g. to the repository) stay clear of the delete icon */
+[data-csp-del-on] [data-csp-native] > .setting a {
+  margin-right: 0.75rem;
+}
+
+[data-csp-switch][data-csp-del] {
+  overflow: visible;
+}
+
+[data-csp-switch][data-csp-del]::before {
+  content: "";
+  position: absolute;
+  right: calc(100% + 0.45rem);
+  top: 50%;
+  width: 1.5rem;
+  height: 1.5rem;
+  transform: translateY(-50%);
+  background-color: var(--csp-del-color, rgba(128, 128, 128, 0.5));
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6'/%3E%3C/svg%3E") center / 1.1rem no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6'/%3E%3C/svg%3E") center / 1.1rem no-repeat;
+  transition: background-color 0.15s ease;
+}
+
+[data-csp-switch][data-csp-del][data-csp-del-hover]::before {
+  background-color: #dc3545;
+}
+
+[data-csp-switch][data-csp-busy] {
+  pointer-events: none;
+  opacity: 0.6;
+}

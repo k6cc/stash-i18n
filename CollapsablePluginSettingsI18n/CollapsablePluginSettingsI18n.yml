@@ -1,6 +1,6 @@
 name: Collapsable Plugin Settings I18n
 description: "为「设置 → 插件」与「设置 → 任务 → 插件任务」里的插件分组加上全部折叠 / 全部展开、默认状态与排序，并提供启用/禁用滑块。需要 Stash 自身支持插件分组折叠（箭头按钮）。中文/英文跟随 Stash 界面语言。"
-version: 0.11.3-1
+version: 0.12.4-1
 url: https://github.com/Jacksyy420/Stash-Plugins
 settings:
   defaultState:

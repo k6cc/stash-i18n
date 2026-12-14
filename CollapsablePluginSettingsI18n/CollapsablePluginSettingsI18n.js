@@ -15,7 +15,7 @@
   window.__CollapsablePluginSettingsI18nLoaded = true;
 
   // ==================== i18n ====================
-  var PLUGIN_VERSION = '0.11.3-1';
+  var PLUGIN_VERSION = '0.12.4-1';
   var _intlLocale = '';
   function tc(zh, en) {
     if (_intlLocale.indexOf('zh') === 0) return zh;
@@ -133,6 +133,115 @@
     }
     mode = normalizeMode(cfg && cfg.defaultState);
     applySliderSettings(cfg);
+    await loadPackages();
+  }
+
+  // ---- Deleting plugins ----------------------------------------------------
+  // Plugins installed through Stash's package manager can be uninstalled with the same
+  // mutation Stash uses itself. Plugins that were copied in by hand have no package and get
+  // no delete icon.
+  let packages = []; // [{ id, sourceURL, names: [lower-case names] }]
+  let packagesLoadedAt = 0;
+  let deleting = false;
+
+  async function gql(query, variables) {
+    // Plain string URL: other plugins wrap window.fetch and expect args[0] to be a string
+    const url = new URL("graphql", document.baseURI).href;
+    const res = await fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query, variables: variables || {} }),
+    });
+    const json = await res.json();
+    if (json && json.errors) throw new Error(json.errors.map((e) => e.message).join("; "));
+    return json && json.data;
+  }
+
+  async function loadPackages() {
+    packagesLoadedAt = Date.now();
+    try {
+      const data = await gql("query { installedPackages(type: Plugin) { package_id name sourceURL } }");
+      let plugins = [];
+      try {
+        const d2 = await gql("query { plugins { id name } }");
+        plugins = (d2 && d2.plugins) || [];
+      } catch {}
+      packages = ((data && data.installedPackages) || [])
+        .filter((p) => p && p.package_id && p.sourceURL)
+        .map((p) => {
+          const names = [p.name];
+          plugins.forEach((pl) => { if (pl.id === p.package_id) names.push(pl.name); });
+          return {
+            id: p.package_id,
+            sourceURL: p.sourceURL,
+            names: names.filter(Boolean).map((n) => String(n).trim().toLowerCase()),
+          };
+        });
+    } catch (err) {
+      console.warn("[Collapsable Plugin Settings] Could not read the installed packages:", err);
+      packages = [];
+    }
+    document.documentElement.toggleAttribute("data-csp-del-on", packages.length > 0);
+  }
+
+  // Index of the package that belongs to a group (longest matching name wins), or -1
+  function packageIndexOf(group) {
+    const text = nameOf(group).toLowerCase();
+    let best = -1, bestLen = 0;
+    packages.forEach((pkg, i) => {
+      pkg.names.forEach((n) => {
+        if ((text === n || text.startsWith(n + " ")) && n.length > bestLen) { best = i; bestLen = n.length; }
+      });
+    });
+    return best;
+  }
+
+  // The delete icon is a pseudo-element of the slider (CSS), so no element is added to
+  // the React tree. Click and hover are therefore detected by coordinates.
+  function overDeleteIcon(btn, e) {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const r = btn.getBoundingClientRect();
+    const cy = r.top + r.height / 2;
+    return (
+      e.clientX >= r.left - 1.95 * rem - 2 &&
+      e.clientX <= r.left - 0.45 * rem + 2 &&
+      Math.abs(e.clientY - cy) <= 0.75 * rem + 2
+    );
+  }
+
+  async function deletePlugin(btn) {
+    if (deleting) return;
+    const group = btn.closest(SELECTORS.group);
+    const pkg = packages[+btn.getAttribute("data-csp-del")];
+    if (!group || !pkg) return;
+    const name = nameOf(group);
+    if (!window.confirm(tc(`确定删除插件「${name}」？\n\n它的文件会从插件文件夹里移除。`, `Delete the plugin "${name}"?\n\nIts files are removed from the plugin folder.`))) return;
+    deleting = true;
+    btn.setAttribute("data-csp-busy", "");
+    try {
+      const data = await gql(
+        "mutation($p: [PackageSpecInput!]!) { uninstallPackages(type: Plugin, packages: $p) }",
+        { p: [{ id: pkg.id, sourceURL: pkg.sourceURL }] }
+      );
+      const jobId = data && data.uninstallPackages;
+      for (let i = 0; jobId && i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 500));
+        const j = await gql("query($id: ID!) { findJob(input: { id: $id }) { status error } }", { id: jobId });
+        const job = j && j.findJob;
+        if (!job || job.status === "FINISHED") break;
+        if (job.status === "FAILED" || job.status === "CANCELLED") {
+          throw new Error(job.error || job.status);
+        }
+      }
+      await gql("mutation { reloadPlugins }");
+      location.reload();
+    } catch (err) {
+      console.warn("[Collapsable Plugin Settings] Could not delete the plugin:", err);
+      window.alert(tc(`插件「${name}」没能删除：${err && err.message ? err.message : err}`, `The plugin "${name}" could not be deleted: ${err && err.message ? err.message : err}`));
+      btn.removeAttribute("data-csp-busy");
+      deleting = false;
+    }
   }
 
   function loadState() {
@@ -345,7 +454,7 @@
     const target = switchOn ? findEnableButton(group) : null;
     header.querySelectorAll("[data-csp-switch]").forEach((b) => {
       if (b !== target) {
-        ["data-csp-switch", "data-csp-state", "data-csp-noarrow", "role", "aria-checked"].forEach((n) => b.removeAttribute(n));
+        ["data-csp-switch", "data-csp-state", "data-csp-noarrow", "data-csp-del", "role", "aria-checked"].forEach((n) => b.removeAttribute(n));
       }
     });
     if (!target) return;
@@ -354,6 +463,9 @@
     setAttr(target, "data-csp-state", on ? "on" : "off");
     setAttr(target, "role", "switch");
     setAttr(target, "aria-checked", String(on));
+    const pi = packageIndexOf(group);
+    if (pi >= 0) setAttr(target, "data-csp-del", String(pi));
+    else target.removeAttribute("data-csp-del");
     // Plugins without Stash's arrow get the arrow's width as free space,
     // so all sliders line up in one column.
     const arrow = header.querySelector(".setting-group-collapse-button");
@@ -417,6 +529,46 @@
   }
 
   // ---- Klicks ------------------------------------------------------------
+
+  // Delete icon: capture phase, so Stash's own click handler of the slider never sees the click
+  document.addEventListener(
+    "click",
+    (e) => {
+      const b = e.target && e.target.closest && e.target.closest("[data-csp-del]");
+      if (!b || !overDeleteIcon(b, e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      deletePlugin(b);
+    },
+    true
+  );
+
+  let hoverBtn = null;
+  function clearHover(b) {
+    b.removeAttribute("data-csp-del-hover");
+    if (b.hasAttribute("data-csp-title")) {
+      b.removeAttribute("data-csp-title");
+      b.removeAttribute("title");
+    }
+  }
+  document.addEventListener(
+    "mousemove",
+    (e) => {
+      const b = e.target && e.target.closest && e.target.closest("[data-csp-del]");
+      if (hoverBtn && hoverBtn !== b) clearHover(hoverBtn);
+      hoverBtn = b || null;
+      if (!b) return;
+      if (overDeleteIcon(b, e)) {
+        b.setAttribute("data-csp-del-hover", "");
+        if (!b.hasAttribute("title")) {
+          b.setAttribute("title", tc("删除插件", "Delete plugin"));
+          b.setAttribute("data-csp-title", "");
+        }
+      } else clearHover(b);
+    },
+    { passive: true }
+  );
 
   // A single delegated click handler -> survives replaced DOM nodes
   document.addEventListener("click", (e) => {
@@ -714,6 +866,11 @@
       }
     });
     await Promise.all(scopes.map((sc) => ready[sc.id].promise));
+
+    // Plugins installed or removed in the meantime: read the packages again (at most every 15 s)
+    if (Date.now() - packagesLoadedAt > 15000 && !deleting) {
+      loadPackages().then(() => schedule(50));
+    }
 
     scopes = resolveScopes(); // the DOM may have changed while waiting
     scopes.forEach((sc) => sc.groups.forEach((g) => enhanceGroup(g, sc)));
