@@ -22,7 +22,7 @@
   window.__InsightsI18nLoaded = true;
 
   // ==================== i18n ====================
-  var PLUGIN_VERSION = '2.17.2-1';
+  var PLUGIN_VERSION = '2.19.1-1';
   var _intlLocale = '';
   function tc(zh, en) {
     if (_intlLocale.indexOf('zh') === 0) return zh;
@@ -2354,7 +2354,7 @@
   }
 
   if (window.__INSIGHTS_I18N_TEST__) {
-    window.__InsightsI18nTest = { suiteData, DATA_KEYS, oddDur, durOf, ODD_DUR, ODD_DUR_PS, uiLangOf, uiLang, regionName, prefsMerge, slideshowInstalled, parseSlideshow, picturesModel, moviesInstalled, parseMovieSetting, moviesShown, chapterCount, isFullMovieFile, numberedScene, indexGaps,
+    window.__InsightsI18nTest = { fixSceneTags, suiteData, DATA_KEYS, oddDur, durOf, ODD_DUR, ODD_DUR_PS, uiLangOf, uiLang, regionName, prefsMerge, slideshowInstalled, parseSlideshow, picturesModel, moviesInstalled, parseMovieSetting, moviesShown, chapterCount, isFullMovieFile, numberedScene, indexGaps,
       compactGroup, movieModel, MOVIE_CHOICES, rankMovies, movieYears, FULL_MOVIE_SEC,
       parseSettings, CHOICES, choices, choice, performerReach, collectPlays, activity,
       dayKey, parseDay, daysBetween, weekStart, toMs, fmtDur, fmtBytes, collectOs, countByDay,
@@ -2365,14 +2365,17 @@
       countryCode, codecName, containerName, resBucket, fpsBucket, shapeOf, percentile, fileStats, upgrades, spaceHogs,
       healthScore, gradeOf, rawAge, dateConflicts, sameNames, futureDates, emptyStudios, shotOn, growth, tagCounts, coTags, networks,
       pairs, newFaces, ageCounts, notable, nonstop,
-      isEfficient, dupChoose, dupPick, mergePlan, boxName, parseDupLog, withDupLog, DUP_LOG_MAX, CODEC_EFF, picQuality, stars, mergeValues, notEfficient, isOrdinal, ordinalKey, strength, rankTraits, liftPos, LIFT_ROW_MIN, LIFT_TOT_MIN, liftSure, pullsOf, tabInView,
+      isEfficient, dupChoose, dupPick, mergePlan, boxName, parseDupLog, withDupLog, DUP_LOG_MAX, removeCopies, CODEC_EFF, picQuality, stars, mergeValues, notEfficient, isOrdinal, ordinalKey, strength, rankTraits, liftPos, LIFT_ROW_MIN, LIFT_TOT_MIN, liftSure, pullsOf, tabInView,
       sceneTotals, totalsMatch, activityDiff, mergeScenes, parseLockdown, lockdownModel,
       codecTier, isPoor, tierColor, TIER_COLOR, audioColor, RES_COLOR, CODEC_RANK, nextConfig, withWatch, moviesRenamed,
-      mvUrl, toolkitTab, refreshStash,
+      mvUrl, toolkitTab, refreshStash, deleteTagFrom, deleteTagName, tagId, tagArmStep, scenesWithTag, tagScenes, untagScenes, tagForDelete, watchKeeper,
       HUB_KNOWN, hubPresent, hubNorm, hubTotals, hubOrder, hubQueue, hubQueueView, hubKeepLost, HUB_LOOK, hubLook, hubPick,
-      hubCounts, clockOf, dupNoArg,
+      hubCounts, clockOf, dupNoArg, statsPlace,
       focusables, keyActs, ago, ACT_SEL, RT, calStep, CAL_KEYS, focusKey, withTab, tabOf, moviesDue, checkFailedText, statsOrLast, CHECK_UNKNOWN };
-    return;
+    // 2.18.0 (audit 2026-12-10, G5-3): a second test load sets
+    // __INSIGHTS_TEST_LIVE__ and runs on, so the writes below (removeCopies)
+    // can be run against a fake Stash; the first load stops here as before
+    if (!window.__INSIGHTS_TEST_LIVE__) return;
   }
 
   // ═══ Stash ═════════════════════════════════════════════════════════════════
@@ -2605,6 +2608,38 @@
   // Clocks: `since` is the browser's, updated_at the server's; the margin
   // covers a few minutes between them (reading a scene twice costs nothing).
   const SINCE_MARGIN = 10 * 60000;
+  // 2.19.1 (forum, Insights #35: "After deleting a tag, it remains in
+  // Insights"): deleting or renaming a tag does not move its scenes'
+  // updated_at, so the cached scenes kept the old tag for good. Every check
+  // reads the tag list (ids and names only, small) and puts the cached scenes'
+  // tags right: a tag Stash no longer has goes, a renamed one takes its name.
+  // No list read (an error): the cache is left as it was.
+  function fixSceneTags(scenes, names) {
+    if (!names) return { scenes, n: 0 };
+    let n = 0;
+    const out = scenes.map((s) => {
+      const t = s.tags || [];
+      let moved = false;
+      const k = [];
+      for (const [id, name] of t) {
+        if (!names.has(id)) { moved = true; continue; }
+        const now = names.get(id);
+        if (now !== name) moved = true;
+        k.push([id, now]);
+      }
+      if (!moved) return s;
+      n++;
+      return { ...s, tags: k };
+    });
+    return { scenes: n ? out : scenes, n };
+  }
+  async function readTagNames() {
+    try {
+      const d = await gql(`query { findTags(filter: {per_page: -1}) { tags { id name } } }`);
+      const list = d?.findTags?.tags;
+      return Array.isArray(list) ? new Map(list.map((t) => [String(t.id), t.name])) : null;
+    } catch (e) { log(`Tag list read failed: ${e.message}`); return null; }
+  }
   async function syncLibrary(data, progress) {
     const started = Date.now();
     const since = new Date((data.since || data.at || 0) - SINCE_MARGIN).toISOString();
@@ -2615,10 +2650,12 @@
       st: findStudios(studio_filter: {updated_at: $t}, filter: {per_page: 0}) { count } }`, { t: after })]);
     // 2.15.3: without Stash's totals the check cannot tell what moved
     if (!stats) throw new Error(tc("无法读取 Stash 的总计", "Stash's totals could not be read"));
+    const tagFix = fixSceneTags(data.scenes, await readTagNames());
+    if (tagFix.n) data = { ...data, scenes: tagFix.scenes };
     const people = (probe?.p?.count || 0) + (probe?.st?.count || 0) || stats.performer_count !== data.performers.length ||
       stats.studio_count !== (data.studios || []).length || data.pv !== PERF_V;
     if (!probe?.s?.count && !people && totalsMatch(sceneTotals(data.scenes), stats)) {
-      return { data: { ...data, at: Date.now(), since: started, stats }, changed: 0 };
+      return { data: { ...data, at: Date.now(), since: started, stats }, changed: tagFix.n };
     }
     let scenes = data.scenes;
     const changed = new Set();
@@ -2635,7 +2672,7 @@
     }
     progress(tc("正在读取演员和工作室…", "reading performers and studios…"));
     const [performers, studios, counts] = await Promise.all([readPerformers(), readStudios(), loadCounts()]);
-    return { data: { at: Date.now(), since: started, pv: PERF_V, scenes, performers, studios, counts, stats }, changed: changed.size };
+    return { data: { at: Date.now(), since: started, pv: PERF_V, scenes, performers, studios, counts, stats }, changed: changed.size + tagFix.n };
   }
 
   // Metadata health is counted by Stash itself, with the same "is missing"
@@ -2879,29 +2916,101 @@
   }
 
   // QuickTools' D tag, so "Marked for Delete" here is the same tag there.
-  async function deleteTagName() {
-    try {
-      const p = (await gql(`query { configuration { plugins(include: ["QuickTools"]) } }`))?.configuration?.plugins || {};
-      return (p.QuickTools && String(p.QuickTools.deleteTagName || "").trim()) || "Marked for Delete";
-    } catch (_) { return "Marked for Delete"; }
+  // 2.17.3 (plan 2026-12-05, 1.1): the name as Quick Tools itself works it
+  // out (loadSettings there: a text setting, trimmed, blank means its
+  // default, "Marked for Delete"). `null` when the settings were not read:
+  // up to 2.17.2 a failed read gave the default name, and the tag was then
+  // made unasked when the user's own delete tag had another name, a second
+  // delete tag nobody wanted.
+  function deleteTagFrom(plugins) {
+    if (!plugins || typeof plugins !== "object" || Array.isArray(plugins)) return null;
+    const qt = plugins.QuickTools;
+    const set = qt && typeof qt.deleteTagName === "string" ? qt.deleteTagName.trim() : "";
+    return set || "Marked for Delete";
   }
-  async function tagId(name) {
-    const d = await gql(`query ($f: TagFilterType) { findTags(tag_filter: $f, filter: {per_page: 5}) { tags { id name } } }`,
+  // Throws when the read failed: the caller tags nothing and creates nothing.
+  async function deleteTagName(ask = gql) {
+    let plugins;
+    try { plugins = (await ask(`query { configuration { plugins(include: ["QuickTools"]) } }`))?.configuration?.plugins; }
+    catch (e) { throw new Error(`Quick Tools' settings could not be read (${e.message})`); }
+    const name = deleteTagFrom(plugins);
+    if (name === null) throw new Error("Quick Tools' settings could not be read");
+    return name;
+  }
+  // `create` false: null when no tag has that name (nothing is made).
+  async function tagId(name, create = true, ask = gql) {
+    const d = await ask(`query ($f: TagFilterType) { findTags(tag_filter: $f, filter: {per_page: 5}) { tags { id name } } }`,
                         { f: { name: { value: name, modifier: "EQUALS" } } });
     const hit = (d?.findTags?.tags || []).find((t) => t.name.toLowerCase() === name.toLowerCase());
     if (hit) return String(hit.id);
-    const c = await gql(`mutation ($i: TagCreateInput!) { tagCreate(input: $i) { id } }`, { i: { name } });
+    if (!create) return null;
+    const c = await ask(`mutation ($i: TagCreateInput!) { tagCreate(input: $i) { id } }`, { i: { name } });
     return String(c.tagCreate.id);
   }
+  // 2.17.3: no tag of that name yet is asked about first, as Quick Tools' D
+  // does since its 1.22.3: the first click says so and makes nothing, a
+  // second within 6 s (not within 400 ms: a double-click) makes the tag.
+  // Pure: "ask", "wait" or "act".
+  function tagArmStep(arm, name, now) {
+    if (!arm || arm.name !== name || now - arm.at > 6000) return "ask";
+    return now - arm.at < 400 ? "wait" : "act";
+  }
+  // Every scene that carries the tag now (2.17.3, for Undo: what this run
+  // adds is told from what was there before). One read, on the click only.
+  async function scenesWithTag(id, ask = gql) {
+    const d = await ask(`query ($f: SceneFilterType) { findScenes(scene_filter: $f, filter: {per_page: -1}) { scenes { id } } }`,
+                        { f: { tags: { value: [String(id)], modifier: "INCLUDES", depth: 0 } } });
+    const list = d?.findScenes?.scenes;
+    if (!Array.isArray(list)) throw new Error("the scenes that already carry the tag could not be read; nothing was tagged");
+    return new Set(list.map((s) => String(s.id)));
+  }
   // ADD mode: every other tag on these scenes rides through (rule 5).
-  async function tagScenes(ids, name) {
-    const id = await tagId(name);
+  // 2.17.3: `o.tagId` an id already looked up; `o.track` records which of
+  // the scenes did not have the tag before (`added`, only from the parts
+  // that went through; always read, also for a tag made just now: it can
+  // have been made elsewhere meanwhile). A failure carries what was added
+  // until then as `e.added`.
+  async function tagScenes(ids, name, o = {}) {
+    const ask = o.ask || gql;
+    const id = o.tagId || await tagId(name, true, ask);
+    const had = o.track ? await scenesWithTag(id, ask) : new Set();
+    const added = [];
     try {
       for (let i = 0; i < ids.length; i += 500) {
-        await gql(`mutation ($i: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $i) { id } }`,
-                  { i: { ids: ids.slice(i, i + 500).map(String), tag_ids: { mode: "ADD", ids: [id] } } });
+        const part = ids.slice(i, i + 500).map(String);
+        await ask(`mutation ($i: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $i) { id } }`,
+                  { i: { ids: part, tag_ids: { mode: "ADD", ids: [id] } } });
+        for (const x of part) if (!had.has(x)) added.push(x);
       }
-    } finally { refreshStash(); }   // also after a part went through (and the tag may be new)
+    } catch (e) { e.added = added; e.tagId = id; e.tagName = name; throw e; }
+    finally { refreshStash(); }   // also after a part went through (and the tag may be new)
+    return { tagId: id, added };
+  }
+  // 2.17.3 (plan 2026-12-05, 1.12): Undo of a run's tagging. REMOVE mode,
+  // from exactly the scenes that run added it to; a scene that had the tag
+  // before keeps it, and every other tag rides through.
+  async function untagScenes(ids, id, ask = gql) {
+    try {
+      for (let i = 0; i < ids.length; i += 500) {
+        await ask(`mutation ($i: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $i) { id } }`,
+                  { i: { ids: ids.slice(i, i + 500).map(String), tag_ids: { mode: "REMOVE", ids: [String(id)] } } });
+      }
+    } finally { refreshStash(); }
+  }
+  // The whole "Tag ... for delete" run without the page: the name (refused
+  // when Quick Tools' settings were not read), the tag (asked about before
+  // it is made), the tagging with its record for Undo.
+  // { state: "ask" | "wait", name } or { state: "done", name, tagId, added }.
+  async function tagForDelete(ids, arm, now, ask = gql) {
+    const name = await deleteTagName(ask);
+    let tid = await tagId(name, false, ask);
+    if (!tid) {
+      const step = tagArmStep(arm, name, now);
+      if (step !== "act") return { state: step, name };
+      tid = await tagId(name, true, ask);
+    }
+    const r = await tagScenes(ids, name, { tagId: tid, track: true, ask });
+    return { state: "done", name, tagId: tid, added: r.added };
   }
   async function generatePhashes(ids) {
     const d = await gql(`mutation ($i: GenerateMetadataInput!) { metadataGenerate(input: $i) }`,
@@ -3118,8 +3227,12 @@
       await o.writeConfig(next, opt || {});
       return next;
     }
+    // A "no" is kept only when Stash answered it. 2026-12-05: one failed ask
+    // (Stash busy at load) made Suite Data count as off until a reload, and
+    // every write of that page went to the plugin settings.
     async function useStore() {
-      if (S.inst === null) S.inst = await installed();
+      const w = typeof window !== "undefined" ? window : {};
+      if (S.inst === null || (S.inst === false && !(w.__suiteDataProbe && w.__suiteDataProbe.ok))) S.inst = await installed();
       return S.inst;
     }
     async function read(given) {
@@ -3256,18 +3369,23 @@
   // "every setting off" (and cached as that). Data kept in Suite Data's
   // store (this plugin's, and Lockdown's and Slideshow's that the
   // dashboard reads) comes over the config's copies.
+  // 2.19.0: Lockdown's data under the id of the Lockdown that runs on this page: a plugin of the
+  // suite's Lockdown family names its id in window.LockdownData; none: the published Lockdown's
+  const lockdownId = () => { const x = typeof window !== "undefined" && window.LockdownData; return x && typeof x.id === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(x.id) ? x.id : "Lockdown"; };
   async function readPlugins() {
     let p;
+    const LD = lockdownId();
     try {
-      const d = (await gql(`query { configuration { plugins(include: ["${PLUGIN_ID}", "Lockdown", "Slideshow", "Movies"]) interface { language } } }`))?.configuration;
+      const d = (await gql(`query { configuration { plugins(include: ["${PLUGIN_ID}", "${LD}", "Slideshow", "Movies"]) interface { language } } }`))?.configuration;
       p = d?.plugins || {};
       uiLang.v = uiLangOf(d?.interface?.language) || uiLang.v;
     }
     catch (_) { return null; }
     const [mine, ld, ss] = await Promise.all([SD.read(p[PLUGIN_ID] || {}),
-      p.Lockdown ? SD.overlay("Lockdown", p.Lockdown) : null, p.Slideshow ? SD.overlay("Slideshow", p.Slideshow) : null]);
+      p[LD] ? SD.overlay(LD, p[LD]) : null, p.Slideshow ? SD.overlay("Slideshow", p.Slideshow) : null]);
     const out = { ...p, [PLUGIN_ID]: mine };
-    if (ld) out.Lockdown = ld;
+    if (LD !== "Lockdown") delete out.Lockdown;
+    if (ld) out.Lockdown = ld;   // read as Lockdown's whichever id held it
     if (ss) out.Slideshow = ss;
     return out;
   }
@@ -3284,7 +3402,59 @@
   // 2.16.0: the same seconds per scene, `{day: {id: [seconds, first ms]}}`,
   // under their own key so a tab still on 2.15 never reads this shape
   const PENDING_S = `insightsI18nWatchS:${TAB}`;
-  let pending = {}, pendingS = {};
+
+  // 2.17.3 (plan 2026-12-05, 3.6): the seconds wait in memory. Up to 2.17.2
+  // both maps were written to localStorage on every second of playback (two
+  // JSON writes a second for as long as a video played). Now they are
+  // written when it can matter: when playback stops (the next tick), when
+  // the scene changes, when the tab is hidden or the page goes away, and
+  // with the once-a-minute flush, which takes them from memory. A closed or
+  // navigated-away tab loses nothing, as before; only a browser that dies
+  // outright can lose what was played since the last of those (under a
+  // minute; it was a second).
+  // Testable without a page: `store` is localStorage's setItem / removeItem.
+  function watchKeeper(store, key, keyS) {
+    let pending = {}, pendingS = {}, dirty = false, last = null;
+    const save = () => {
+      if (!dirty) return false;
+      try { store.setItem(key, JSON.stringify(pending)); store.setItem(keyS, JSON.stringify(pendingS)); dirty = false; return true; }
+      catch (_) { return false; }                      // kept in memory; the next save tries again
+    };
+    return {
+      // one second of playback, on scene `id` ("" off a scene page)
+      tick(id, now) {
+        const sid = id ? String(id) : "";
+        if (last !== null && sid !== last) save();     // the scene changed: the one before is on disk
+        last = sid;
+        const k = dayKey(now);
+        pending[k] = (pending[k] || 0) + 1;
+        if (id) {
+          const d = pendingS[k] || (pendingS[k] = {});
+          const was = d[id] || [0, now];
+          d[id] = [was[0] + 1, was[1]];
+        }
+        dirty = true;
+      },
+      save,
+      // for the flush: this tab's seconds, out of memory; its stored copy
+      // goes (the same seconds, never added a second time)
+      take() {
+        const out = { batch: pending, batchS: pendingS };
+        pending = {}; pendingS = {}; dirty = false;
+        try { store.removeItem(key); store.removeItem(keyS); } catch (_) {}
+        return out;
+      },
+      // a flush that failed: back for the next try, and on disk at once
+      putBack(batch, batchS) {
+        for (const [k, n] of Object.entries(batch || {})) pending[k] = (pending[k] || 0) + n;
+        pendingS = addWatchScenes(pendingS, batchS);
+        dirty = true;
+        save();
+      },
+      peek: () => ({ pending, pendingS, dirty }),
+    };
+  }
+  const WK = watchKeeper({ setItem: (k, v) => localStorage.setItem(k, v), removeItem: (k) => localStorage.removeItem(k) }, PENDING, PENDING_S);
 
   function mainVideo() {
     if (!/^\/scenes\/\d+/.test(location.pathname)) return null;
@@ -3293,16 +3463,10 @@
 
   function trackTick() {
     const v = mainVideo();
-    if (!v || v.paused || v.ended || v.readyState < 3 || v.playbackRate === 0) return;
-    const now = Date.now(), k = dayKey(now);
-    pending[k] = (pending[k] || 0) + 1;
+    // 2.17.3: not playing (paused, ended, another page): what waits is written, once
+    if (!v || v.paused || v.ended || v.readyState < 3 || v.playbackRate === 0) { WK.save(); return; }
     const id = (/^\/scenes\/(\d+)/.exec(location.pathname) || [])[1];
-    if (id) {
-      const d = pendingS[k] || (pendingS[k] = {});
-      const was = d[id] || [0, now];
-      d[id] = [was[0] + 1, was[1]];
-    }
-    try { localStorage.setItem(PENDING, JSON.stringify(pending)); localStorage.setItem(PENDING_S, JSON.stringify(pendingS)); } catch (_) {}
+    WK.tick(id, Date.now());
   }
 
   // Sends this tab's seconds, and any left by tabs that closed before they
@@ -3324,8 +3488,10 @@
         localStorage.removeItem(key);
       } catch (_) {}
     };
-    take(PENDING); takeS(PENDING_S);
-    pending = {}; pendingS = {};
+    // 2.17.3: this tab's own from memory (its stored copy is the same seconds)
+    const mine = WK.take();
+    for (const [k, n] of Object.entries(mine.batch)) batch[k] = (batch[k] || 0) + n;
+    batchS = addWatchScenes(batchS, mine.batchS);
     try {
       for (let i = localStorage.length - 1; i >= 0; i--) {
         const key = localStorage.key(i);
@@ -3338,9 +3504,7 @@
       await updateConfig((mine) => withWatch(mine, batch, batchS));
     } catch (e) {
       // Put it back for the next try rather than lose it.
-      for (const [k, n] of Object.entries(batch)) pending[k] = (pending[k] || 0) + n;
-      pendingS = addWatchScenes(pendingS, batchS);
-      try { localStorage.setItem(PENDING, JSON.stringify(pending)); localStorage.setItem(PENDING_S, JSON.stringify(pendingS)); } catch (_) {}
+      WK.putBack(batch, batchS);
     }
   }
 
@@ -3411,6 +3575,8 @@
     left: '<path d="M10 3.5 5.5 8l4.5 4.5"/>',
     right: '<path d="M6 3.5l4.5 4.5L6 12.5"/>',
     search: '<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/>',
+    // 2.17.4 (plan 2026-12-05): the Settings tab's cog, Performers Toolkit's
+    cog: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2"/>',
     movie: '<rect x="2" y="6.5" width="12" height="7" rx="1.2"/><path d="m2.2 6.3 11-3 .6 2.1-11 3zM5.6 4.4l1.5 2.3M9.2 3.4l1.5 2.3"/>',
     flag: '<path d="M3.5 14.5V2M3.5 2.5h8.5l-2 3 2 3H3.5"/>',
     gap: '<rect x="2" y="4.5" width="3" height="7" rx=".8"/><rect x="11" y="4.5" width="3" height="7" rx=".8"/><path d="M6.8 8h.4M8.8 8h.4"/>',
@@ -3720,6 +3886,207 @@
     };
     return T;
   }
+
+  // ── suiteSettings: the Settings tab's settings cards (shared) ─────────────
+  // The same function, character for character, in every toolkit page that
+  // has a Settings tab (scripts/check_shared.py compares the copies; the
+  // master is scripts/suite_settings.js). 2026-12-05, the user: "show the
+  // settings tab into each toolkit the way it is now set up as a tab in
+  // performer's toolkit ... all should look the same and be the last tab in
+  // each toolkit. with a Cog icon". It draws the settings a plugin declares
+  // in its .yml (the very values of Stash's Settings > Plugins) as Performers
+  // Toolkit's Settings tab draws its own: cards of rows, a switch, a choice or
+  // a box each, saved as soon as they change.
+  // o: { id, name, groups: [{ title, icon, c, items: [{ k, label, hint,
+  //   type: "switch" (default) | "text" | "number" | "choice", inv (the switch
+  //   shows the opposite of the stored true, for "hide..." settings), ph,
+  //   opts: [[value, label]] (the first is the default), min, max, secret
+  //   (a text that is never put back on the page, an API key: the box stays
+  //   empty with "Saved" in it; what is typed replaces it, an empty box keeps
+  //   it) }] }],
+  //   read: () => Promise<map>, update: (fn) => Promise<map>  (the plugin's
+  //   own, read-change-write, every other key kept), toast: (text, kind),
+  //   changed: (key, value, map) optional }
+  // Returns { mount(el), html(), forget(), cog }: html() is put where the cards
+  // go, mount(el) on the element that holds it after every draw of the page.
+  function suiteSettings(o) {
+    const SS_VER = 1;
+    const ICONS = {
+      cog: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2"/>',
+      eye: '<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/>',
+      key: '<circle cx="5" cy="10.5" r="2.6"/><path d="M7 8.6l6-6M11 4.6l1.6 1.6M9.4 6.2l1.2 1.2"/>',
+      folder: '<path d="M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.4 1.6h5.6c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z"/>',
+      keys: '<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6"/>',
+      page: '<rect x="2.5" y="1.8" width="11" height="12.4" rx="1.5"/><path d="M5 5h6M5 7.8h6M5 10.6h3.5"/>',
+      clock: '<circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.3 1.5"/>',
+      look: '<circle cx="8" cy="8" r="6.2"/><path d="M8 1.8v12.4"/><path d="M8 4.5a3.5 3.5 0 0 1 0 7" fill="currentColor"/>'
+    };
+    const S = { map: null, err: "", busy: false, el: null };
+    const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const svg = (n) => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ICONS.cog}</svg>`;
+    const kind = (it) => it.type || "switch";
+    const item = (k) => { for (const g of o.groups) for (const it of g.items) if (it.k === k) return it; return null; };
+    // what a stored map means for one row
+    function value(it, m) {
+      const v = (m || {})[it.k], t = kind(it);
+      if (t === "text") return it.secret ? "" : v == null ? "" : String(v);
+      if (t === "number") return v == null || v === "" || !isFinite(+v) ? "" : String(+v);
+      if (t === "choice") { const s = v == null ? "" : String(v); return it.opts.some((x) => x[0] === s) ? s : it.opts[0][0]; }
+      const on = v === true || v === "true";
+      return it.inv ? !on : on;
+    }
+    // what is stored for a value shown (undefined: the key is removed, Stash's "blank")
+    function stored(it, val) {
+      const t = kind(it);
+      if (t === "text") { const s = String(val == null ? "" : val).trim(); return s ? s : undefined; }
+      if (t === "number") {
+        const s = String(val == null ? "" : val).trim();
+        if (!s) return undefined;
+        let n = Number(s);
+        if (!isFinite(n)) throw new Error(tc(`「${s}」不是数字`, `"${s}" is not a number`));
+        if (it.min != null) n = Math.max(it.min, n);
+        if (it.max != null) n = Math.min(it.max, n);
+        return n;
+      }
+      if (t === "choice") return val === it.opts[0][0] && it.opts[0][0] === "" ? undefined : String(val);
+      return it.inv ? !val : !!val;
+    }
+    function row(it, m) {
+      const t = kind(it), val = value(it, m), lid = `sxs-${esc(o.id)}-${esc(it.k)}`;
+      const has = it.secret && m && m[it.k] != null && String(m[it.k]).trim() !== "";
+      const lab = `<span class="sxs-l"><b id="${lid}">${esc(it.label)}</b>${it.hint ? `<span>${esc(it.hint)}</span>` : ""}</span>`;
+      let c;
+      if (t === "text" || t === "number")
+        c = `<input class="sxs-in" type="${t === "number" ? "number" : it.secret ? "password" : "text"}"${t === "number" && it.min != null ? ` min="${it.min}"` : ""}${t === "number" && it.max != null ? ` max="${it.max}"` : ""} data-sxs-t="${esc(it.k)}" value="${esc(val)}" placeholder="${esc(has ? tc("已保存：输入新值即可替换", "Saved: type a new one to replace it") : it.ph || "")}" aria-labelledby="${lid}" spellcheck="false" autocomplete="off"${S.busy ? " disabled" : ""}>`;
+      else if (t === "choice")
+        c = `<span class="sxs-seg" role="group" aria-labelledby="${lid}">${it.opts.map(([v, l]) => `<button type="button" class="${val === v ? "on" : ""}" aria-pressed="${val === v}" data-sxs-c="${esc(it.k)}" data-v="${esc(v)}"${S.busy ? " disabled" : ""}>${esc(l)}</button>`).join("")}</span>`;
+      else
+        c = `<button type="button" class="sxs-sw${val ? " on" : ""}" role="switch" aria-checked="${!!val}" aria-labelledby="${lid}" data-sxs-s="${esc(it.k)}"${S.busy ? " disabled" : ""}><i></i></button>`;
+      return `<div class="sxs-row${t === "text" || it.wide ? " sxs-wide" : ""}">${lab}${c}</div>`;
+    }
+    function html() {
+      if (!o.groups.length) return "";
+      if (S.err && !S.map) return `<div class="sxs-grid"><section class="sxs-g" style="--acc:var(--sx-re)"><div class="sxs-h"><span class="sxs-ico">${svg("cog")}</span><b role="heading" aria-level="2">${tc("设置", "Settings")}</b></div>
+        <div class="sxs-row"><span class="sxs-l"><b>${tc(`未能读取：${esc(S.err)}`, `Not read: ${esc(S.err)}`)}</b><span>${tc("读取成功之前不显示任何设置，也就不会把它们覆盖掉。", "Nothing is shown until they are read, so nothing can be saved over them.")}</span></span><button type="button" class="sxs-btn" data-sxs-a="read">${tc("重新读取", "Read again")}</button></div></section></div>`;
+      if (!S.map) return `<div class="sxs-grid"><section class="sxs-g"><div class="sxs-h"><span class="sxs-ico">${svg("cog")}</span><b role="heading" aria-level="2">${tc("设置", "Settings")}</b></div><div class="sxs-row"><span class="sxs-l"><span>${tc("正在读取设置…", "Reading the settings…")}</span></span></div></section></div>`;
+      return `<div class="sxs-grid">${o.groups.map((g) => `<section class="sxs-g" style="--acc:var(--sx-${esc(g.c || "gr")})" aria-label="${esc(g.title)}">
+        <div class="sxs-h"><span class="sxs-ico">${svg(g.icon)}</span><b role="heading" aria-level="2">${esc(g.title)}</b></div>
+        <div class="sxs-rows">${g.items.map((it) => row(it, S.map)).join("")}</div></section>`).join("")}</div>
+        <p class="sxs-note">${tc(`改动即保存。同样的设置也在 Stash 的 设置 &gt; 插件 &gt; ${esc(o.name)} 里。`, `Saved as you change them. The same settings are in Stash's Settings &gt; Plugins &gt; ${esc(o.name)}.`)}</p>`;
+    }
+    function css() {
+      if (typeof document === "undefined" || !document.head) return;
+      let st = document.getElementById("sxs-css");
+      if (st && st.getAttribute("data-v") === String(SS_VER)) return;
+      if (!st) { st = document.createElement("style"); st.id = "sxs-css"; document.head.appendChild(st); }
+      st.setAttribute("data-v", String(SS_VER));
+      st.textContent = [
+        ".sxs-grid { column-width: 360px; column-gap: 10px; margin-bottom: 8px; }",
+        ".sxs-g { display: block; break-inside: avoid; margin: 0 0 10px; padding: 12px 14px 6px; color: var(--sx-tx); --acc: var(--sx-gr);",
+        "  background: linear-gradient(180deg, var(--sx-raise) 0, var(--sx-ui) 64px); border: 1px solid var(--sx-line); border-top-color: var(--sx-edge); border-radius: 12px;",
+        "  box-shadow: 0 1px 0 rgba(0,0,0,calc(.7*var(--sx-k, 1))), 0 12px 24px -10px rgba(0,0,0,calc(.65*var(--sx-k, 1))); }",
+        ".sxs-h { display: flex; align-items: center; gap: 10px; margin: 0 0 4px; }",
+        ".sxs-h b { font-size: 14px; color: var(--sx-hi); }",
+        ".sxs-ico { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 8px; color: var(--acc); background: color-mix(in srgb, var(--acc) 16%, var(--sx-ui)); }",
+        ".sxs-rows { display: flex; flex-direction: column; min-width: 0; }",
+        ".sxs-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; padding: 10px 0; border-top: 1px solid var(--sx-ui); }",
+        ".sxs-rows > .sxs-row:first-child { border-top: 0; }",
+        ".sxs-row.sxs-wide > .sxs-l { flex: 1 1 100%; }",
+        ".sxs-l { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 160px; }",
+        ".sxs-l b { font-weight: 500; color: var(--sx-tx1b, var(--sx-tx)); font-size: 13px; }",
+        ".sxs-l span { color: var(--sx-tx2); font-size: 11.5px; }",
+        ".sxs-in { flex: 1 1 100%; min-width: 0; box-sizing: border-box; background: var(--sx-bg2); color: var(--sx-hi); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 7px;",
+        "  padding: 5px 9px; font: inherit; font-size: 13px; box-shadow: inset 0 2px 5px rgba(0,0,0,calc(.5*var(--sx-k, 1))); }",
+        ".sxs-in[type=number] { flex: 0 0 120px; }",
+        ".sxs-in:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 1px; }",
+        ".sxs-seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: 3px; gap: 2px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 9px; }",
+        ".sxs-seg button { background: none; border: 1px solid transparent; color: var(--sx-tx1b, var(--sx-tx)); font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 7px; cursor: pointer; white-space: nowrap; }",
+        ".sxs-seg button:hover { color: var(--sx-hi); }",
+        ".sxs-seg button.on { color: var(--sx-hi); background: color-mix(in srgb, var(--sx-bl) 22%, var(--sx-ui2)); border-color: color-mix(in srgb, var(--sx-bl) 50%, transparent); }",
+        ".sxs-sw { flex: none; width: 40px; height: 24px; padding: 0; border: 0; border-radius: 12px; background: var(--sx-ui3); position: relative; cursor: pointer; }",
+        ".sxs-sw i { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--sx-tx2); transition: left .15s ease, background .15s ease; }",
+        ".sxs-sw.on { background: var(--acc); }",
+        ".sxs-sw.on i { left: 19px; background: var(--sx-paper); }",
+        ".sxs-sw:disabled, .sxs-seg button:disabled { cursor: default; opacity: .6; }",
+        ".sxs-sw:focus-visible, .sxs-seg button:focus-visible, .sxs-btn:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 2px; }",
+        ".sxs-btn { flex: none; font: inherit; font-size: 13px; color: var(--sx-tx); background: var(--sx-ui2); border: 1px solid var(--sx-line); border-top-color: var(--sx-edge); border-radius: 8px; padding: 5px 12px; cursor: pointer; }",
+        ".sxs-note { margin: 0 0 12px; color: var(--sx-tx2); font-size: 12px; }",
+        "@media (prefers-reduced-motion: reduce) { .sxs-sw i { transition: none; } }"
+      ].join("\n");
+    }
+    // redraws only the cards; the control that had the focus gets it back
+    function draw() {
+      const el = S.el;
+      if (!el || !el.isConnected) return;
+      const a = typeof document !== "undefined" ? document.activeElement : null;
+      const at = a && el.contains(a) && a.dataset ? ["sxsS", "sxsC", "sxsT"].map((k) => [k, a.dataset[k]]).find((x) => x[1] != null) : null;
+      const v = at && at[0] === "sxsC" ? a.dataset.v : null;
+      el.innerHTML = html();
+      if (at) {
+        const b = Array.from(el.querySelectorAll("button, input")).find((x) => x.dataset[at[0]] === at[1] && (v == null || x.dataset.v === v));
+        if (b && b.focus) b.focus({ preventScroll: true });
+      }
+    }
+    async function load() {
+      if (S.busy) return;
+      S.busy = true; S.err = ""; draw();
+      try { const m = await o.read(); S.map = m && typeof m === "object" ? { ...m } : {}; }
+      catch (e) { S.err = (e && e.message) || String(e); }
+      S.busy = false; draw();
+    }
+    async function save(it, val) {
+      if (S.busy || !S.map) return;
+      let v;
+      try { v = stored(it, val); } catch (e) { o.toast(tc(`未保存：${e.message}`, `Not saved: ${e.message}`), "error"); draw(); return; }
+      S.busy = true; draw();
+      try {
+        const m = await o.update((cur) => { const n = { ...(cur || {}) }; if (v === undefined) delete n[it.k]; else n[it.k] = v; return n; });
+        if (m && typeof m === "object") S.map = { ...m };
+        else { S.map = { ...S.map }; if (v === undefined) delete S.map[it.k]; else S.map[it.k] = v; }
+        o.toast(tc("已保存", "Saved"), "done");
+        if (o.changed) { try { o.changed(it.k, v, S.map); } catch (_) {} }
+      } catch (e) { o.toast(tc(`未保存：${(e && e.message) || e}`, `Not saved: ${(e && e.message) || e}`), "error"); }
+      S.busy = false; draw();
+    }
+    function onClick(ev) {
+      const t = ev.target && ev.target.closest ? ev.target.closest("[data-sxs-s], [data-sxs-c], [data-sxs-a]") : null;
+      if (!t || !S.el || !S.el.contains(t) || t.disabled) return;
+      ev.preventDefault();
+      if (t.dataset.sxsA === "read") { S.map = null; load(); return; }
+      const it = item(t.dataset.sxsS || t.dataset.sxsC);
+      if (!it) return;
+      if (t.dataset.sxsS != null) save(it, !value(it, S.map));
+      else if (t.dataset.v !== value(it, S.map)) save(it, t.dataset.v);
+    }
+    function onChange(ev) {
+      const t = ev.target;
+      if (!t || !t.dataset || t.dataset.sxsT == null) return;
+      const it = item(t.dataset.sxsT);
+      if (!it) return;
+      if (it.secret) { if (String(t.value).trim()) save(it, t.value); return; }      // an empty box keeps the key
+      if (String(t.value).trim() !== value(it, S.map)) save(it, t.value);
+    }
+    function onKey(ev) {
+      const t = ev.target;
+      if (ev.key === "Enter" && t && t.dataset && t.dataset.sxsT != null && t.blur) { ev.preventDefault(); t.blur(); }
+    }
+    // after every draw of the page: the cards go into el (a fresh element each time)
+    function mount(el) {
+      if (!el) return;
+      css();
+      if (S.el !== el) {
+        S.el = el;
+        el.addEventListener("click", onClick);
+        el.addEventListener("change", onChange);
+        el.addEventListener("keydown", onKey);
+      }
+      draw();
+      if (!S.map && !S.busy && !S.err) load();
+    }
+    // read them again on the next mount (the tab opened again, or Read again)
+    function forget() { if (!S.busy) { S.map = null; S.err = ""; } }
+    return { mount, html, forget, cog: ICONS.cog, _t: { value, stored, item, S } };
+  }
   // Insights draws into #insights and its one tooltip. Its own in-between
   // shades (the error box, row dividers, tinted verdicts, the calendar
   // ramps) are exact Flexoki values with Flexoki on; without it they are
@@ -3767,6 +4134,7 @@
 #insights[data-tab="library"] { --acc: var(--or); } #insights[data-tab="files"] { --acc: var(--cy); }
 #insights[data-tab="health"] { --acc: var(--ye); } #insights[data-tab="collection"] { --acc: var(--gr); }
 #insights[data-tab="actions"] { --acc: var(--re); } #insights[data-tab="movies"] { --acc: var(--pu); }
+#insights[data-tab="settings"] { --acc: var(--gr); }
 #insights * { box-sizing: border-box; }
 #insights button { font: inherit; }
 #insights a { color: inherit; }
@@ -4410,7 +4778,9 @@
   }
 
   const TABS = [["you", "You", "user", "ma", "你"], ["actions", "Actions", "check", "re", "操作"], ["library", "Library", "film", "or", "库"], ["files", "Files and quality", "chip", "cy", "文件与画质"],
-                ["health", "Metadata health", "pulse", "ye", "元数据健康"], ["collection", "Collection", "layers", "gr", "收藏"], ["movies", "Movies", "movie", "pu", "影片"]];
+                ["health", "Metadata health", "pulse", "ye", "元数据健康"], ["collection", "Collection", "layers", "gr", "收藏"], ["movies", "Movies", "movie", "pu", "影片"],
+                // 2.17.4 (plan 2026-12-05): the suite's last tab, after Movies (which may be hidden), so always last
+                ["settings", "Settings", "cog", "gr", "设置"]];
   const tabLabel = (t) => (isZh() && t[4]) || t[1];
   // A remembered Movies tab is kept even while Movies Toolkit is not known to
   // be there yet; `shownTab` draws You meanwhile.
@@ -4589,6 +4959,34 @@
     if (el && el !== document.activeElement) { try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); } }
   }
 
+  // 2.17.4 (plan 2026-12-05): the Settings tab, the .yml's five settings as
+  // Performers Toolkit draws its own, saved through Suite Data's client (the
+  // settings stay in the plugin config). A change goes through applySettings
+  // as the Stats page's own read does: the dashboard takes it at once.
+  const SETTINGS = suiteSettings({
+    id: PLUGIN_ID, name: "Insights",
+    // 语言可能晚于本行到达，故用 getter，每次 suiteSettings 取用时都重新判定
+    get groups() { return isZh() ? [
+      { title: "统计页", icon: "page", c: "bl", items: [
+        { k: "showStashNumbers", label: "Stash 自带的数字", hint: "关闭后隐藏 Stash 自己那几行数字，全部由 Insights 显示" },
+        { k: "hideMovies", inv: true, label: "影片标签页", hint: "安装并启用 Movies Toolkit 插件后才显示" }] },
+      { title: "统计范围", icon: "eye", c: "ma", items: [
+        { k: "hideO", inv: true, label: "O 计数", hint: "关闭后 Insights 里不再出现任何 O 相关内容，「你」页改为统计播放次数" },
+        { k: "imagePerformers", label: "只出现在图片里的演员", hint: "把只出现在图片或图集里的演员也算进来" },
+        { k: "hideStashBox", inv: true, label: "Stash-box 信息", hint: "元数据健康里的 StashDB 链接行，以及各工具包的 stash-box 待办" }] }] : [
+      { title: "Stats page", icon: "page", c: "bl", items: [
+        { k: "showStashNumbers", label: "Stash's own numbers", hint: "Off: Stash's rows of numbers are hidden; Insights shows all of them" },
+        { k: "hideMovies", inv: true, label: "Movies tab", hint: "Shown when the Movies Toolkit plugin is installed and enabled" }] },
+      { title: "What is counted", icon: "eye", c: "ma", items: [
+        { k: "hideO", inv: true, label: "O's", hint: "Off: nothing about O's anywhere in Insights; the You tab counts plays" },
+        { k: "imagePerformers", label: "Performers with images only", hint: "Count performers who are only in images or galleries too" },
+        { k: "hideStashBox", inv: true, label: "Stash-box information", hint: "StashDB link rows in Metadata health and the toolkits' stash-box to-dos" }] }]; },
+    read: () => SD.read(),
+    update: (fn) => SD.update(fn),
+    toast: (t, k) => RT.toast(t, k),
+    changed: (k, v, map) => { if (map && typeof map === "object") app.config = map; applySettings(app.config, false, null, null); },
+  });
+
   function renderAll() {
     const root = app.root;
     if (!root) return;
@@ -4603,7 +5001,9 @@
       <div class="ins-body"></div>
       <div class="ins-foot">${tc("每根条形、每一行和每个磁贴都会在 Stash 中打开对应的列表。全部在你的浏览器中算出来；数据不会外传。", "Every bar, row and tile opens the matching list in Stash. Worked out in your browser; nothing leaves it.")}</div>`;
     const body = root.querySelector(".ins-body");
-    if (app.error) body.innerHTML = `<div class="ins-error">${tc(`Insights 无法载入你的媒体库：${esc(app.error)}。`, `Insights could not load your library: ${esc(app.error)}.`)} <button class="ins-btn" data-act="refresh">${tc("重试", "Try again")}</button></div>`;
+    // 2.17.4: Settings needs only the config, not the library
+    if (tab === "settings") { body.innerHTML = `<div data-sxs-host>${SETTINGS.html()}</div>`; SETTINGS.mount(body.querySelector("[data-sxs-host]")); }
+    else if (app.error) body.innerHTML = `<div class="ins-error">${tc(`Insights 无法载入你的媒体库：${esc(app.error)}。`, `Insights could not load your library: ${esc(app.error)}.`)} <button class="ins-btn" data-act="refresh">${tc("重试", "Try again")}</button></div>`;
     else if (!app.model) body.innerHTML = `<div class="ins-progress">${esc(app.progress || tc("正在读取你的媒体库…", "Reading your library…"))}<div class="bar"><i></i></div></div>`;
     else ({ you: renderYou, actions: renderActions, library: renderLibrary, files: renderFiles, health: renderHealth, collection: renderCollection,
        movies: renderMovies }[tab] || renderYou)(body);
@@ -5424,7 +5824,7 @@
     // 2.17.0: a scan running again, or one that failed, over the last list
     const scanLine = scanning && a.dups ? `<div class="ins-note ins-dupscan">${ic("search")} ${tc(`正在重新扫描，已用 ${elapsed}。下面的列表来自上次扫描；新扫描完成前它会一直保留。`, `Scanning again, ${elapsed}. The list below is from the last scan; it stays until the new one is done.`)}</div>`
       : a.state === "error" && a.dups ? `<div class="ins-note" style="color:var(--down)">${ic("alert")} ${tc(`新的扫描没有完成：${esc(a.err)}。下面的列表是${a.scanned ? `${ago(a.scanned)}的扫描结果` : "上次扫描的结果"}。`, `The new scan did not finish: ${esc(a.err)}. The list below is from ${a.scanned ? ago(a.scanned) : "the last scan"}.`)} <button class="ins-chip" data-act="dups">${tc("重试", "Try again")}</button></div>`
-      : a.fromCache && a.scanned ? `<div class="ins-note">${ic("clock")} ${tc(`来自 ${esc(ago(a.scanned))}的扫描结果。每组在移除任何东西前都会重新核对；之后新出现的重复组请再扫描一次。`, `From the scan ${esc(ago(a.scanned))}. Each group is checked again before anything is removed; scan again for groups found since.`)}</div>` : "";
+      : a.fromCache && a.scanned ? `<div class="ins-note">${ic("clock")} ${tc(`来自 ${esc(ago(a.scanned))}的扫描结果。每组在移除任何东西前都会重新核对；之后新出现的重复组请再读取一次。`, `From the scan ${esc(ago(a.scanned))}. Each group is checked again before anything is removed; scan again for groups found since.`)}</div>` : "";
     if (scanning && !a.dups) dupBody = `<div class="ins-progress" style="padding:24px 0">${tc("正在向 Stash 请求精确匹配…", "Asking Stash for exact matches…")} ${elapsed}<div class="bar"><i></i></div>
       <div class="ins-note">${tc("Stash 要逐个比较每个场景的 phash；大媒体库要花上几分钟。这期间其他标签页照常可用。", "Stash compares every scene's phash; on a big library that takes a few minutes. Other tabs work meanwhile.")}</div></div>`;
     else if (a.state === "error" && !a.dups) dupBody = `<div class="ins-error">${tc(`Stash 无法执行匹配：${esc(a.err)}。`, `Stash could not run the match: ${esc(a.err)}.`)} <button class="ins-btn" data-act="dups">${tc("重试", "Try again")}</button></div>`;
@@ -5450,7 +5850,7 @@
           ${a.mode === "hevc" ? tog("sharp", tc("仅当 HEVC/AV1 副本至少一样清晰", "Only if the HEVC/AV1 copy is at least as sharp")) : ""}</div>
         <div class="ins-con ins-sum"><span><em>${tc("分组", "Groups")}</em><b>${fmtN(D.plans.length)}</b></span><span><em>${tc("可清理", "Ready")}</em><b style="color:var(--up)">${fmtN(D.ready)}</b></span>
           <span><em>${tc("待移除", "To remove")}</em><b style="color:var(--down)">${plural(D.files, "file")} · ${fmtBytes(D.bytes)}</b></span><span><em>${tc("需查看", "Needs a look")}</em><b style="color:var(--ye)">${fmtN(D.review)}</b></span>
-          <span style="margin-left:auto"><button class="ins-chip" data-act="dups" ${busy ? "disabled" : ""}>${tc("重新扫描", "scan again")}</button></span></div>
+          <span style="margin-left:auto"><button class="ins-chip" data-act="dups" ${busy ? "disabled" : ""}>${tc("重新读取", "read again")}</button></span></div>
         ${D.plans.length ? `<div class="ins-well ins-dups">${shown.map((p) => `<div class="ins-dg${p.review ? " review" : ""}">${p.review ? `<div class="why">${ic("alert")} ${esc(p.reason)}</div>` : ""}
           ${a.skipped && a.skipped.has(p.keep.id) ? `<div class="why skip">${ic("alert")} ${tc(`已跳过：${esc(a.skipped.get(p.keep.id))}`, `Skipped: ${esc(a.skipped.get(p.keep.id))}`)}</div>` : ""}
           ${item({ s: p.keep }, true)}${p.items.map((it) => item(it, false)).join("")}${p.plan ? `<div class="plan">${esc(p.plan)}</div>` : ""}</div>`).join("")}</div>
@@ -5461,7 +5861,7 @@
             ${run.errors.length ? `<div class="ins-note ins-dupskip" style="color:var(--down)">${run.finished ? tc(`已跳过，除注明「已合并」的以外都没有改动（每一组都在上面的列表中标出）：<br>`, `Skipped, nothing changed in ${run.errors.length === 1 ? "it" : "them"} unless it says merged (each is marked in the list above):<br>`) : ""}${run.errors.map((e) => esc(e)).join("<br>")}</div>` : ""}` : ""}
         ${a.msg ? `<div class="ins-note" style="color:var(--${a.msgErr ? "down" : "up"})">${esc(a.msg)}</div>` : ""}
         <div class="ins-btns">
-          <button class="ins-btn" data-act="dtag" ${!D.files || busy ? "disabled" : ""}>${ic("tag")} ${tc(`把 ${plural(D.files, "copy", "copies")} 标记为删除`, `Tag ${plural(D.files, "copy", "copies")} for delete`)}</button>
+          <button class="ins-btn" data-act="dtag" ${!D.files || busy ? "disabled" : ""}>${ic("tag")} ${a.tagArm ? tc(`再点一次创建「${esc(a.tagArm.name)}」`, `Click again to create "${esc(a.tagArm.name)}"`) : tc(`把 ${plural(D.files, "copy", "copies")} 标记为删除`, `Tag ${plural(D.files, "copy", "copies")} for delete`)}</button>
           <button class="ins-btn danger${a.armed ? " armed" : ""}" data-act="dremove" ${!D.files || busy ? "disabled" : ""}>${ic("alert")}
             ${a.armed ? tc(`真的要从磁盘移除 ${plural(D.files, "file")}（${fmtBytes(D.bytes)}）吗？无法撤销。再点一次`, `Really remove ${plural(D.files, "file")} (${fmtBytes(D.bytes)}) from disk? It cannot be undone. Click again`) : tc(`移除 ${plural(D.files, "file")} · ${fmtBytes(D.bytes)}…`, `Remove ${plural(D.files, "file")} · ${fmtBytes(D.bytes)}…`)}</button></div>
         <div class="ins-note" style="text-align:right">${tc(`打标签是安全的，用的是 Quick Tools 的删除标签。移除会把副本文件从磁盘删除${a.merge ? `；它们的标记、${m.noO ? "" : "O、"}播放、评分、标签、演员等会先移到保留的场景上（每组会说明移什么），下方的合并历史会留下记录` : ""}。删掉的文件无法恢复。自扫描后发生过改动的组不会被处理。`, `Tagging is safe and uses Quick Tools' delete tag. Removing deletes the copies' files from disk${a.merge ? `; their markers, ${m.noO ? "" : "O's, "}plays, rating, tags, performers and the rest move to the kept scene first (each group says what), and the merge history below keeps a record` : ""}. A deleted file cannot be brought back. Nothing happens to a group that changed since the scan.`)}</div>${dupLogHtml()}`;
@@ -5658,7 +6058,11 @@
         const j = typeof conn.status === "function" ? await conn.status() : null;
         if (j && !j.finished) { e.state = "started"; e.job = j; if (c) c.job = j; }
         else { e.state = "nothing"; if (c) hubRead(e.id, true); }
-      } catch (err) { e.state = "error"; e.msg = (err && err.message) || tc("它没有启动", "it did not start"); }
+      } catch (err) {
+        e.state = "error"; e.msg = (err && err.message) || tc("它没有启动", "it did not start");
+        // 2.17.3 (plan 2026-12-05, 1.7): in the toast too (it was only a word in the queue's row)
+        RT.toast(tc(`未启动：${(c && c.name) || e.id}（${e.msg}）`, `Not started: ${(c && c.name) || e.id} (${e.msg})`), "error", { id: `ins-hub-${e.id}` });
+      }
       drawHub();
     }
     hubWatch();
@@ -5672,7 +6076,11 @@
       const j = typeof conn.status === "function" ? await conn.status() : null;
       if (j) c.job = j;
       if (!j || j.finished) hubRead(id, true);
-    } catch (e) { c.msg = (e && e.message) || tc("它没有启动。", "It did not start."); c.err = true; }
+    } catch (e) {
+      // 2.17.3 (plan 2026-12-05, 1.7): the suite's words, on the card and in the toast (the card can be folded or off screen)
+      c.msg = tc(`未启动：${(e && e.message) || "没有给出原因"}`, `Not started: ${(e && e.message) || "no reason given"}`); c.err = true;
+      RT.toast(tc(`未启动：${c.name || id}（${(e && e.message) || "没有给出原因"}）`, `Not started: ${c.name || id} (${(e && e.message) || "no reason given"})`), "error", { id: `ins-hub-${id}` });
+    }
     c.busy = "";
     drawHub();
     hubWatch();
@@ -5854,14 +6262,42 @@
     const a = app.acts, D = dupState();
     const ids = D.plans.flatMap((p) => p.items.filter((i) => i.on).map((i) => i.s.id));
     btn.disabled = true;
+    // 2.17.3 (plan 2026-12-05, 1.12): a done toast with Undo, which takes
+    // the tag off exactly the copies this run put it on
+    const undoToast = (text, kind, name, tid, added) => RT.toast(text, kind, { id: "ins-tag", action: { label: tc("撤销", "Undo"), fn: async () => {
+      try {
+        await untagScenes(added, tid);
+        a.msg = tc(`已撤销：「${name}」已从打上的 ${plural(added.length, "copy", "copies")} 上取下。`, `Undone: "${name}" is off the ${plural(added.length, "copy", "copies")} it was put on.`); a.msgErr = false;
+        RT.toast(a.msg, "done", { id: "ins-tag" });
+      } catch (e) {
+        a.msg = tc(`未撤销：${e.message}`, `Not undone: ${e.message}`); a.msgErr = true;
+        RT.toast(a.msg, "error", { id: "ins-tag" });
+      }
+      if (app.tab === "actions") render();
+    } } });
     try {
-      const name = await deleteTagName();
-      await tagScenes(ids, name);
-      a.msg = tc(`已为 ${plural(ids.length, "copy", "copies")}打上「${name}」标签。用该标签筛选场景列表来复核并删除。`, `Tagged ${plural(ids.length, "copy", "copies")} "${name}". Filter the scene list by that tag to review and delete them.`); a.msgErr = false;
+      const r = await tagForDelete(ids, a.tagArm, Date.now());
+      if (r.state === "wait") { btn.disabled = false; return; }
+      if (r.state === "ask") {
+        a.tagArm = { name: r.name, at: Date.now() };
+        clearTimeout(a.tagArmTimer);
+        a.tagArmTimer = setTimeout(() => { a.tagArm = null; if (app.tab === "actions") render(); }, 6000);
+        a.msg = tc(`还没有名为「${r.name}」的标签。再点一次会创建它并给这些副本打上；目前什么都没改。`, `No tag is named "${r.name}" yet. Click again to create it and tag the copies; nothing was changed.`); a.msgErr = false;
+        RT.toast(tc(`没有名为 ${r.name} 的标签：再点一次即可创建`, `No tag named ${r.name}: click again to create it`), "warn", { id: "ins-tag", ms: 6000 });
+        render();
+        return;
+      }
+      a.tagArm = null;
+      const had = ids.length - r.added.length;
+      a.msg = tc(`已为 ${plural(r.added.length, "copy", "copies")}打上「${r.name}」标签${had ? `（另有 ${fmtN(had)} 个本来就有）` : ""}。用该标签筛选场景列表来复核并删除。`, `Tagged ${plural(r.added.length, "copy", "copies")} "${r.name}"${had ? ` (${fmtN(had)} more had it already)` : ""}. Filter the scene list by that tag to review and delete them.`); a.msgErr = false;
+      if (r.added.length) undoToast(tc(`已为 ${plural(r.added.length, "copy", "copies")}打上「${r.name}」`, `Tagged ${plural(r.added.length, "copy", "copies")} "${r.name}"`), "done", r.name, r.tagId, r.added);
     } catch (e) {
       // 2.15.3 (audit 2026-11-10): drawn green before; the suite's words, colour and toast now
-      a.msg = tc(`未打标签：${e.message}`, `Not tagged: ${e.message}`); a.msgErr = true;
-      RT.toast(a.msg, "error", { id: "ins-tag" });
+      a.tagArm = null;
+      const part = e.added && e.added.length ? tc(`（失败前已给 ${plural(e.added.length, "copy", "copies")}打上）`, ` (${plural(e.added.length, "copy", "copies")} tagged before it failed)`) : "";
+      a.msg = tc(`未打标签：${e.message}`, `Not tagged: ${e.message}`) + part; a.msgErr = true;
+      if (part) undoToast(a.msg, "error", e.tagName || tc("该标签", "the tag"), e.tagId, e.added);
+      else RT.toast(a.msg, "error", { id: "ins-tag" });
     }
     render();
   }
@@ -6393,7 +6829,7 @@
     // a tab only swaps the content; the page stays where it is
     // 2.15.3: the tab goes into the address too (?tab=, the rest kept), and
     // the movies are read when their tab is opened
-    if (t.dataset.tab) { app.tab = t.dataset.tab; setPref("tab", app.tab); writeTab(app.tab); render(); syncMovies(); return; }
+    if (t.dataset.tab) { if (t.dataset.tab === "settings") SETTINGS.forget(); app.tab = t.dataset.tab; setPref("tab", app.tab); writeTab(app.tab); render(); syncMovies(); return; }
     if (t.dataset.hub) { onHub(t); return; }
     if (t.dataset.jump) { document.getElementById(t.dataset.jump)?.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
     if (t.dataset.set) {
@@ -6639,6 +7075,23 @@
   // from the last value seen and checked again every time Stats opens.
 
   const onStats = () => /^\/stats\/?$/.test(location.pathname);
+  // 2.18.0 (audit 2026-12-10, G5-8): where the dashboard goes. After Stash's
+  // last .stats row, as always; when that row is not there after a few
+  // seconds on the page (Stash renamed it), at the end of the page's main
+  // container instead, said once in the console. It was silent: no
+  // dashboard and no word why. Pure, tested: the document and how long the
+  // page has gone without the row in; { el, where, fallback } or null.
+  function statsPlace(doc, waitedMs) {
+    const rows = doc.querySelectorAll(".stats");
+    if (rows.length) return { el: rows[rows.length - 1], where: "afterend", fallback: false };
+    if (!(waitedMs >= 5000)) return null;
+    for (const sel of [".main", "main", "#root"]) {
+      const el = doc.querySelector(sel);
+      if (el) return { el, where: "beforeend", fallback: true, sel };
+    }
+    return null;
+  }
+  let statsWait = 0, statsSaid = false;
   const showNativeRows = (on) => document.documentElement.toggleAttribute("data-ins-native", !!on);
   showNativeRows(app.set.showNative);
 
@@ -6685,12 +7138,17 @@
 
   function mount() {
     if (!onStats()) return;
-    if (app.root && app.root.isConnected) return;
+    // 2.18.0: put in the fallback place, it moves under the row once the row shows
+    if (app.root && app.root.isConnected && !(app.placedFallback && document.querySelector(".stats"))) return;
     const fromUrl = tabOf(location.search, TABS.map((x) => x[0]));
     if (fromUrl) app.tab = fromUrl;
-    const rows = document.querySelectorAll(".stats");
-    const native = rows[rows.length - 1];
-    if (!native) return;
+    if (!statsWait) statsWait = Date.now();
+    const place = statsPlace(document, Date.now() - statsWait);
+    if (!place) return;
+    if (place.fallback && !statsSaid) {
+      statsSaid = true;
+      log(`Stash's Stats rows (.stats) were not found; the dashboard is at the end of ${place.sel} instead`, "error");
+    }
     injectStyles();
     if (!app.root) {
       app.root = document.createElement("div");
@@ -6714,7 +7172,10 @@
     });
       wireTips(app.root);
     }
-    native.insertAdjacentElement("afterend", app.root);
+    place.el.insertAdjacentElement(place.where, app.root);
+    app.placedFallback = place.fallback;
+    // found where it belongs: a later redraw without the row waits again
+    if (!place.fallback) statsWait = 0;
     // back on the page after a while: check again, still showing what is
     // there; a refresh reads the settings too, otherwise they are read alone
     if (app.model || app.loading) {
@@ -6736,7 +7197,7 @@
     trackTick();
     if (ticks % 30 === 0) { try { localStorage.setItem(ALIVE, String(Date.now())); } catch (_) {} }
     if (ticks % 60 === 0) flushWatch();
-    if (onStats()) mount(); else hideTip();
+    if (onStats()) mount(); else { hideTip(); statsWait = 0; }
   }, 1000);
 
   // React redraws the Stats page after data loads; put the dashboard back
@@ -6756,6 +7217,9 @@
 
   try { localStorage.setItem(ALIVE, String(Date.now())); } catch (_) {}
   setTimeout(flushWatch, 5000);      // anything a closed tab left behind
-  window.addEventListener("pagehide", () => { try { localStorage.setItem(ALIVE, "0"); } catch (_) {} });
+  // 2.17.3: the seconds in memory are written before the tab is given up
+  // (another tab then sends them), and whenever the tab is hidden
+  window.addEventListener("pagehide", () => { WK.save(); try { localStorage.setItem(ALIVE, "0"); } catch (_) {} });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") WK.save(); });
   mount();
 })();
