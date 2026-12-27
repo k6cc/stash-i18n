@@ -22,7 +22,7 @@
   window.__InsightsI18nLoaded = true;
 
   // ==================== i18n ====================
-  var PLUGIN_VERSION = '2.19.1-1';
+  var PLUGIN_VERSION = '2.23.0-1';
   var _intlLocale = '';
   function tc(zh, en) {
     if (_intlLocale.indexOf('zh') === 0) return zh;
@@ -60,12 +60,14 @@
   console.log('[InsightsI18n] Insights I18n v' + PLUGIN_VERSION + ' loaded');
 
   const PLUGIN_ID = "InsightsI18n";
-  const DATA_KEYS = ["watch", "ostatsImported", "dupLog", "prefs", "watchScenes"];   // in Suite Data's store when it is installed
+  const DATA_KEYS = ["watch", "ostatsImported", "dupLog", "prefs", "watchScenes", "pics"];   // in Suite Data's store when it is installed
   const DEBUG = (() => { try { return localStorage.getItem("insightsI18nDebug") === "1"; } catch (_) { return false; } })();
   const log = (m, lvl = "log") => { if (DEBUG || lvl === "error") console[lvl](`[${PLUGIN_ID}]`, m); };
   // the suite's shared runtime (2.15.0): GraphQL with a timeout, the toast,
   // "ago" and the route signal (MAINTENANCE §4.14i)
   const RT = suiteRuntime({ id: PLUGIN_ID });
+  // the browser tab names the dashboard on Stash's Statistics page (the runtime's pageTitle, 2026-12-15)
+  RT.pageTitle("/stats", "Insights");
   // everything a click acts on (onClick); 2.15.0 makes the same targets keyboard ones
   const ACT_SEL = "[data-tab],[data-set],[data-nav],[data-daynav],[data-day],[data-bar],[data-go],[data-act],[data-jump],[data-hub]";
 
@@ -77,7 +79,7 @@
   // timeout. A copy with a higher RT_VER replaces an older one. Nothing here writes
   // data, and nothing here can start a device. o: { id: the plugin's id }.
   function suiteRuntime(o) {
-    const RT_VER = 2;
+    const RT_VER = 4;
     const W = typeof window !== "undefined" ? window : null;
     const have = W && W.StashSuite;
     let R = have;
@@ -109,6 +111,9 @@
       // of a patchable Stash page (0.32: PerformerPage, StudioPage, TagPage, GroupPage...)
       onPage: (name, fn) => R.onPage(name, fn),
       uiHost: () => R.uiHost(),
+      // pageTitle(path, name): the browser tab reads "<name> | Stash" on the plugin's
+      // own page (RT_VER 3, 2026-12-15; it read "Stash")
+      pageTitle: (path, name) => R.pageTitle(path, name),
     };
 
     function make() {
@@ -145,15 +150,15 @@
         " #sx-toasts .sx-toast[data-kind=done] { --tk: var(--sx-gr, #879A39); } #sx-toasts .sx-toast[data-kind=warn] { --tk: var(--sx-ye, #D0A215); }" +
         " #sx-toasts .sx-toast[data-kind=error] { --tk: var(--sx-re, #D14D41); }" +
         " #sx-toasts .sx-toast > span { min-width: 0; padding: 3px 0; overflow-wrap: anywhere; }" +
-        " #sx-toasts .sx-toast button { flex: none; font: inherit; margin: 0; border: 0; background: none; cursor: pointer; border-radius: 13px; }" +
-        " #sx-toasts .sx-toast .sx-act { padding: 3px 9px; font-size: 12.5px; font-weight: 600; color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); }" +
+        " #sx-toasts .sx-toast button { flex: none; font: inherit; margin: 0; border: 0; background: none; cursor: pointer; border-radius: 12px; }" +
+        " #sx-toasts .sx-toast .sx-act { padding: 3px 9px; font-size: 13px; font-weight: 600; color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); }" +
         " #sx-toasts .sx-toast .sx-act:hover, #sx-toasts .sx-toast .sx-act:focus-visible { background: rgba(67,133,190,.16); }" +
         " #sx-toasts .sx-toast .sx-x { position: relative; width: 26px; height: 26px; padding: 0; color: var(--sx-tx2, #878580); }" +
         " #sx-toasts .sx-toast .sx-x::before, #sx-toasts .sx-toast .sx-x::after { content: \"\"; position: absolute; left: 8px; right: 8px; top: 12.25px;" +
         " height: 1.5px; border-radius: 1px; background: currentColor; transform: rotate(45deg); }" +
         " #sx-toasts .sx-toast .sx-x::after { transform: rotate(-45deg); }" +
         " #sx-toasts .sx-toast .sx-x:hover, #sx-toasts .sx-toast .sx-x:focus-visible { color: var(--sx-tx, #CECDC3); background: rgba(255,255,255,.08); }" +
-        " #sx-toasts button:focus-visible { outline: 2px solid var(--sx-bl, #4385BE); outline-offset: 1px; }" +
+        " #sx-toasts button:focus-visible { outline: 2px solid var(--sx-bl, #4385BE); outline-offset: 2px; }" +
         " @keyframes sx-toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }" +
         " @media (prefers-reduced-motion: reduce) { #sx-toasts .sx-toast { animation: none; } }" +
         " @media (max-width: 575.98px) { #sx-toasts .sx-toast .sx-x { width: 32px; height: 32px; } #sx-toasts .sx-toast .sx-x::before," +
@@ -229,8 +234,15 @@
           el.addEventListener("focusin", () => hold(el, true));
           el.addEventListener("focusout", () => hold(el, false));
         }
-        // three at most: the oldest goes
-        while (h.children && h.children.length > 3) closeToast(h.firstChild);
+        // three at most: the oldest plain message goes. 2026-12-22 (review S23):
+        // an error, a warning or one with a button (Undo) stays until read, so
+        // there may be up to five of those; then the oldest of them goes
+        while (h.children && h.children.length > 3) {
+          const old = Array.from(h.children).filter((x) => x !== el);
+          const plain = old.find((x) => !x.__sxKeep);
+          if (!plain && h.children.length <= 5) break;
+          closeToast(plain || old[0]);
+        }
         el.setAttribute("role", k === "error" ? "alert" : "status");
         el.setAttribute("data-kind", k);
         if (op.from) el.setAttribute("data-from", op.from);
@@ -239,6 +251,7 @@
         span.textContent = String(text == null ? "" : text);
         el.appendChild(span);
         const act = op.action && op.action.label && typeof op.action.fn === "function" ? op.action : null;
+        el.__sxKeep = !!act || k === "error" || k === "warn";
         if (act) {
           const b = D.createElement("button");
           b.type = "button";
@@ -351,7 +364,38 @@
         set.add(fn);
         return () => { set.delete(fn); };
       }
-      return { ver: RT_VER, toast, toastTop, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost };
+      // ── the tab's title on a plugin's own page. Stash names its own pages
+      // ("Scenes | Stash") and leaves a plugin's route at its default, "Stash". A
+      // title Stash made (that one, or one ending " | Stash") is replaced there by
+      // "<name> | Stash"; any other title (Lockdown's run title) is left alone. On
+      // leaving, ours goes back to "Stash" for Stash to name the next page. Checked
+      // after every route change and whenever the page's <title> changes.
+      const titles = new Map();
+      let titleMine = "", titleWatch = false;
+      function syncTitle() {
+        if (!D || !W || !W.location) return;
+        const p = String(W.location.pathname || "");
+        let name = "";
+        for (const [path, n] of titles) if (p === path || p.startsWith(path + "/")) { name = n; break; }
+        const cur = String(D.title || "");
+        if (name) {
+          const want = `${name} | Stash`;
+          if (cur !== want && (cur === "" || cur === "Stash" || / \| Stash$/.test(cur) || cur === titleMine)) { D.title = want; titleMine = want; }
+        } else if (titleMine && cur === titleMine) { D.title = "Stash"; titleMine = ""; }
+        else if (titleMine && cur !== titleMine) titleMine = "";
+      }
+      function pageTitle(path, name) {
+        if (!path || !name) return () => {};
+        titles.set(String(path), String(name));
+        onRoute(syncTitle);
+        if (!titleWatch && D && D.head && typeof MutationObserver === "function") {
+          titleWatch = true;
+          try { new MutationObserver(syncTitle).observe(D.head, { childList: true, subtree: true, characterData: true }); } catch (_) {}
+        }
+        syncTitle();
+        return () => { titles.delete(String(path)); syncTitle(); };
+      }
+      return { ver: RT_VER, toast, toastTop, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost, pageTitle };
     }
   }
 
@@ -373,6 +417,18 @@
     const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || "");
     return m ? new Date(+m[1], +m[2] - 1, +m[3]).getTime() : null;
   }
+  // A scene's release date (2.22.0, N3): Stash also keeps a year or a year and
+  // month alone, which parseDay (birth dates read through it too) does not
+  // take; 1 Jan 1970 is a computer's empty date, not a release.
+  // { y, mo (1-12 or null), day (one is given), ms } or null.
+  const isEpoch = (s) => String(s || "").slice(0, 10) === "1970-01-01";
+  function releaseOf(s) {
+    const m = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?(?:$|T| )/.exec(s || "");
+    if (!m || +m[1] < 1901 || isEpoch(s)) return null;
+    const ms = new Date(+m[1], (+m[2] || 1) - 1, +m[3] || 1).getTime();
+    return { y: +m[1], mo: m[2] ? +m[2] : null, day: !!m[3], ms };
+  }
+  const releaseText = (s) => { const x = releaseOf(s); return !x ? "" : x.day ? fmtDate(x.ms) : x.mo ? fmtDate(x.ms, { month: "long", year: "numeric" }) : String(x.y); };
   // Calendar days between two day starts, safe across DST changes.
   function daysBetween(a, b) { return Math.round((dayStart(b) - dayStart(a)) / DAY); }
   function addDays(ms, n) { const d = new Date(ms); d.setDate(d.getDate() + n); return d.getTime(); }
@@ -399,6 +455,8 @@
     return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${u[i]}`;
   }
   const pct = (x) => `${Math.round((x || 0) * 100)}%`;
+  // some, but too few to round to 1 (2.22.0)
+  const pctLess = (x) => (x > 0 && x < 0.005 ? "<1%" : pct(x));
 
   // ── O's over time ─────────────────────────────────────────────────────────
 
@@ -440,7 +498,8 @@
     const days = [...byDay.keys()].map(parseDay).sort((a, b) => a - b);
     let best = { len: 0, from: null, to: null }, run = 0, runFrom = null, prev = null, longestBreak = 0, gaps = [];
     for (const d of days) {
-      if (prev !== null && daysBetween(prev, d) === 1) run += 1;
+      // 2.22.0 (review 2026-12-22, N3): a day after a day is a step of one; left out, "usually" came out far too high
+      if (prev !== null && daysBetween(prev, d) === 1) { run += 1; gaps.push(1); }
       else {
         if (prev !== null) { const gap = daysBetween(prev, d) - 1; longestBreak = Math.max(longestBreak, gap); gaps.push(gap + 1); }
         run = 1; runFrom = d;
@@ -550,7 +609,9 @@
 
   // "34C-24-34", "32DD", "34 E" -> cup group. Band-only or nonsense -> null.
   function cupOf(measurements) {
-    const m = /\b(\d{2,3})\s*([A-K]{1,3})\b/i.exec(measurements || "");
+    // 2.20.2: past K too (Performers Toolkit 0.64.2's forum report: "34L" and "36HH" fell out of every
+    // group), and only a real cup: any run of letters took "cm", "kg" and "in" for one ("55 kg" read DD+)
+    const m = /\b(\d{2,3})\s*(AA|A|B|C|D{1,4}|EE?|FF?|GG?|HH?|I|JJ?|KK?|[L-Q])\b/i.exec(measurements || "");
     if (!m) return null;
     const c = m[2].toUpperCase();
     if (c === "AA" || c === "A") return "A";
@@ -619,16 +680,16 @@
     if (sec < 3600) return "30–60 min";
     return "over an hour";
   }
-  function resolutionGroup(h) {
-    if (!h) return null;
-    if (h >= 2000) return "4K and up";
-    if (h >= 1000) return "1080p";
-    if (h >= 700) return "720p";
-    return "SD";
+  // 2.22.0 (N5): from the Files tab's buckets, so a wide film or an upright
+  // clip is in the same group there and here (this read the height alone)
+  function resolutionGroup(w, h) {
+    const b = h ? resBucket(w || h, h) : null;
+    if (!b) return null;
+    return b === "8K" || b === "5K+" || b === "4K" ? "4K and up" : b === "1440p" || b === "1080p" ? "1080p" : b === "720p" ? "720p" : "SD";
   }
   function eraGroup(date) {
     const y = parseInt(String(date || "").slice(0, 4), 10);
-    if (!y) return null;
+    if (!y || isEpoch(date)) return null;
     if (y < 2005) return "before 2005";
     const from = y - ((y - 2005) % 5);
     return `${from}–${from + 4}`;
@@ -660,7 +721,7 @@
     { scene: true, id: "studio", label: "Studios", labelZh: "工作室", get: (s) => (s.studio ? s.studio.name : null) },
     { scene: true, id: "cast", label: "Cast", labelZh: "参演人数", get: (s) => castGroup((s.perf || []).length) },
     { scene: true, id: "length", label: "Length", labelZh: "时长", get: (s) => lengthGroup(s.dur) },
-    { scene: true, id: "resolution", label: "Resolution", labelZh: "分辨率", get: (s) => resolutionGroup(s.h) },
+    { scene: true, id: "resolution", label: "Resolution", labelZh: "分辨率", get: (s) => resolutionGroup(s.w, s.h) },
     { scene: true, id: "era", label: "Released", labelZh: "发行年份", get: (s) => eraGroup(s.date) },
     { scene: true, id: "interactive", label: "Interactive", labelZh: "可交互", get: (s) => (s.interactive ? "interactive" : "not interactive") },
   ];
@@ -692,11 +753,14 @@
     const minScenes = opts.minScenes ?? 5;
     const g = opts.gender ?? null;
     const fits = (pid) => { const p = perfById.get(pid); return !!p && (p.gender || "") === g; };
-    const tot = { scenes: 0, o: 0, plays: 0, watch: 0 };
+    // 2.22.0 (review 2026-12-22, N4): the totals are of the scenes where the
+    // detail is known (`unknown` counts the others). Measured against every
+    // scene, the ones nobody has filled in, mostly unwatched too, pushed every
+    // known value over its share.
+    const tot = { scenes: 0, o: 0, plays: 0, watch: 0, unknown: 0 };
     const rows = new Map();
     for (const s of scenes) {
       if (g !== null && !(s.perf || []).some(fits)) continue;
-      tot.scenes += 1; tot.o += s.o || 0; tot.plays += s.plays || 0; tot.watch += s.playDur || 0;
       const vals = new Set();
       if (dim.scene) {
         if (dim.multi) for (const v of dim.multi(s)) vals.add(v);
@@ -709,6 +773,8 @@
           else { const v = dim.get(p, s); if (v) vals.add(v); }
         }
       }
+      if (!vals.size) { tot.unknown += 1; continue; }
+      tot.scenes += 1; tot.o += s.o || 0; tot.plays += s.plays || 0; tot.watch += s.playDur || 0;
       for (const v of vals) {
         let r = rows.get(v);
         if (!r) rows.set(v, (r = { value: v, scenes: 0, o: 0, plays: 0, watch: 0 }));
@@ -791,8 +857,8 @@
       if (s.organized) t.organized += 1;
       if (s.plays > 0) t.played += 1;
       if (s.o > 0) t.withO += 1;
-      const ry = parseInt(String(s.date || "").slice(0, 4), 10);
-      if (ry > 1900) released.set(ry, (released.get(ry) || 0) + 1);
+      const rel = releaseOf(s.date), ry = rel ? rel.y : 0;
+      if (ry) released.set(ry, (released.get(ry) || 0) + 1);
       if (s.created) { const ay = new Date(s.created).getFullYear(); added.set(ay, (added.get(ay) || 0) + 1); }
     }
     const years = (m) => [...m.entries()].sort((a, b) => a[0] - b[0]).map(([year, n]) => ({ year, n }));
@@ -826,7 +892,7 @@
       criteria: [{ type: "resume_time", modifier: "GREATER_THAN", value: { value: 0 } }], sort: "last_played_at" },
     { id: "teasers", o: true, label: "Played 3+ times, no O", icon: "drop-off", test: (s) => s.plays >= 3 && !s.o,
       criteria: [{ type: "play_count", modifier: "GREATER_THAN", value: { value: 2 } }, { type: "o_counter", modifier: "EQUALS", value: { value: 0 } }], sort: "play_count" },
-    { id: "loved", o: true, label: "Rated 4 stars and up, never an O", icon: "heart", test: (s) => s.rating >= 70 && !s.o,
+    { id: "loved", o: true, label: "Rated 3.5 stars and up, never an O", icon: "heart", test: (s) => s.rating >= 70 && !s.o,
       criteria: [{ type: "rating100", modifier: "GREATER_THAN", value: { value: 69 } }, { type: "o_counter", modifier: "EQUALS", value: { value: 0 } }], sort: "rating" },
     { id: "unorganized", label: "Not organized", icon: "folder", test: (s) => !s.organized,
       criteria: [{ type: "organized", value: "false" }], sort: "created_at" },
@@ -1055,14 +1121,14 @@
     if (s >= 460) return "480p";
     return "below 480p";
   }
-  const FPS_ORDER = ["24/25", "30", "50", "60", "over 60"];
+  // one table for the buckets and the lists they open (2.22.0, N5): Stash's
+  // frame rate filter takes whole numbers, so the rate is rounded first
+  const FPS_BUCKETS = [["24/25", 1, 25], ["30", 26, 39], ["50", 40, 54], ["60", 55, 64], ["over 60", 65, null]];
+  const FPS_ORDER = FPS_BUCKETS.map((b) => b[0]);
   function fpsBucket(f) {
     if (!f) return null;
-    if (f < 26) return "24/25";
-    if (f < 40) return "30";
-    if (f < 55) return "50";
-    if (f < 65) return "60";
-    return "over 60";
+    const n = Math.max(1, Math.round(f));
+    return FPS_BUCKETS.find((b) => b[2] === null || n <= b[2])[0];
   }
   // VR is told by shape and size: side-by-side 2:1 at 4K wide or more, or
   // over-under 1:1 at 2.8K or more. Phones make portrait.
@@ -1178,7 +1244,7 @@
     const out = [];
     for (const s of scenes) {
       const day = shotOn(s);
-      if (!day) continue;
+      if (!day || isEpoch(day)) continue;   // its own row under Probably wrong
       for (const pid of s.perf || []) {
         const p = perfById.get(pid);
         const a = p ? rawAge(p.birth, day) : null;
@@ -1242,15 +1308,27 @@
 
   // Scenes added per month from the first month to this one, and the
   // running total.
-  function growth(scenes, now) {
+  // 2.20.1 (forum, Insights #38: "'Videos Over Time' does not handle scene
+  // deletions correctly ... the scene count for Oct, Nov and Dec went down"):
+  // the months were counted from the scenes there now, so a scene deleted
+  // left every month it had been in. `gone` (the cache's record of scenes
+  // deleted since, syncLibrary: { c created, s size, d when it went}) puts
+  // each back in the month it came and takes it off the month it went.
+  function growth(scenes, now, gone) {
     const m = new Map();
     let first = null;
-    for (const s of scenes) {
-      if (!s.created) continue;
-      const d = new Date(s.created), k = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
-      const r = m.get(k) || { added: 0, size: 0 };
-      r.added += 1; r.size += s.size || 0; m.set(k, r);
-      if (first === null || s.created < first) first = s.created;
+    const mk = (t) => { const d = new Date(t); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`; };
+    const add = (created, size) => {
+      const k = mk(created), r = m.get(k) || { added: 0, size: 0, out: 0, outSize: 0 };
+      r.added += 1; r.size += size || 0; m.set(k, r);
+      if (first === null || created < first) first = created;
+    };
+    for (const s of scenes) if (s.created) add(s.created, s.size);
+    for (const g of gone || []) {
+      if (!g || !g.c || !g.d) continue;
+      add(g.c, g.s);
+      const k = mk(g.d), r = m.get(k) || { added: 0, size: 0, out: 0, outSize: 0 };
+      r.out += 1; r.outSize += g.s || 0; m.set(k, r);
     }
     if (first === null) return [];
     const out = [];
@@ -1258,9 +1336,9 @@
     let total = 0, size = 0;
     for (let d = new Date(new Date(first).getFullYear(), new Date(first).getMonth(), 1); d <= end; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
       const k = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
-      const r = m.get(k) || { added: 0, size: 0 };
-      total += r.added; size += r.size;
-      out.push({ key: k, from: d.getTime(), added: r.added, total, size });
+      const r = m.get(k) || { added: 0, size: 0, out: 0, outSize: 0 };
+      total += r.added - (r.out || 0); size += r.size - (r.outSize || 0);
+      out.push({ key: k, from: d.getTime(), added: r.added, total, size, ...(r.out ? { out: r.out } : {}) });
     }
     return out;
   }
@@ -1292,11 +1370,15 @@
       }
     }
     if (!a) return { n: 0, rows: [] };
-    const rows = [...withA.entries()].filter(([, t]) => t >= min).map(([id, together]) => {
+    // 2.22.0 (N3): at least 1% of the tag's scenes, and by strength (lift and
+    // count together, as What works): by lift alone a common tag listed its
+    // rarest neighbours, every one "0%"
+    const least = Math.max(min, Math.ceil(a * 0.01));
+    const rows = [...withA.entries()].filter(([, t]) => t >= least).map(([id, together]) => {
       const b = all.get(id);
       return { id, name: b.name, together, share: together / a, lift: (together / a) / (b.n / n) };
     });
-    rows.sort((x, y) => y.lift - x.lift || y.together - x.together);
+    rows.sort((x, y) => strength(y.lift, y.together) - strength(x.lift, x.together) || y.together - x.together);
     // 2.16.1 (design audit): with under LIFT_TOT_MIN scenes of its own every share is a few scenes, so no lift
     return { n: a, rows, sure: a >= LIFT_TOT_MIN };
   }
@@ -1393,7 +1475,7 @@
       // long, which showed as "0s" (forum, sashi)
       shortest: best((s) => -(s.dur || 0), (s) => s.dur >= 10),
       biggest: best((s) => s.fsize || 0, (s) => s.fsize > 0),
-      oldest: best((s) => -(parseDay(s.date) || 0), (s) => parseDay(s.date) !== null),
+      oldest: best((s) => -releaseOf(s.date).ms, (s) => releaseOf(s.date) !== null),
       newest: best((s) => s.created || 0, (s) => !!s.created),
       cast: best((s) => (s.perf || []).length, (s) => (s.perf || []).length > 1),
       played: best((s) => s.plays || 0, (s) => s.plays > 0),
@@ -1521,7 +1603,17 @@
   //   no HEVC/AV1 copy at all is left for a look, nothing ticked.
   // mode "smallest": keep the smallest file among the sharpest copies.
   // Returns { keep, items: [{ s, remove, why, note }], review, reason }.
+  // 2.22.0 (review 2026-12-22, N1): Stash finds a funscript by its video's file
+  // name, so removing the only copy that has one leaves the kept video without
+  // it. Whatever the keep rule, such a group is left for a look, nothing ticked.
   function dupChoose(group, mode = "best", opts = {}) {
+    const r = dupByRule(group, mode, opts);
+    if (!r.keep || r.keep.script || !r.items.some((i) => i.s.script)) return r;
+    const n = r.items.filter((i) => i.s.script).length;
+    return { ...r, review: true, reason: tc(`要删除的${n > 1 ? `${n} 份副本` : "副本"}带有 Funscript 脚本${r.reason ? `。${r.reason}` : ""}`, `Only ${n > 1 ? `the ${n} copies` : "the copy"} to remove ${n > 1 ? "have" : "has"} a funscript${r.reason ? `. ${r.reason}` : ""}`),
+             items: r.items.map((i) => ({ ...i, remove: false })) };
+  }
+  function dupByRule(group, mode = "best", opts = {}) {
     const sharp = opts.sharp !== false;
     const hist = (s) => (s.o || 0) + (s.plays || 0);
     const byQuality = (a, b) => resRank(b) - resRank(a) || (CODEC_RANK[codecName(b.vc)] || 1) - (CODEC_RANK[codecName(a.vc)] || 1) ||
@@ -1640,6 +1732,18 @@
     const h = (/^[a-z]+:\/\/([^/:]+)/i.exec(String(url || "")) || [])[1] || String(url || "");
     return /(^|\.)stashdb\.org$/i.test(h) ? "StashDB" : h.replace(/^www\./i, "");
   }
+  // 2.22.0: a file's path without its ending, for comparing: Stash looks for a
+  // video's funscript under this name. Lower case, so a disk that does not tell
+  // case apart is safe too (the worst it does is refuse a group).
+  function fileStem(file) {
+    const p = String((file && (file.path || file.basename)) || "").replace(/\\/g, "/");
+    return p.replace(/\.[^./]+$/, "").toLowerCase();
+  }
+  // the copies' files that share their name with a file that stays
+  function sharedStems(stay, drops) {
+    const own = new Set((stay || []).flatMap((s) => (s && s.files) || []).map(fileStem).filter(Boolean));
+    return (drops || []).flatMap((s) => (s && s.files) || []).filter((x) => own.has(fileStem(x)));
+  }
   function mergePlan(keep, drops, have, opts = {}) {
     const values = mergeValues(keep, drops, have);
     const ids = (s, k) => (s[k] || []).map((x) => String(x.id));
@@ -1694,9 +1798,11 @@
     const loser = (x) => `${boxName(x.endpoint)} ${x.stash_id}`;
     const text = tc(
       `保留 ${label(keep)}。${parts.length ? `从 ${from} 转移 ${list(parts)}` : `没有可从 ${from} 转移的内容`}，然后删除 ${whose}。` +
+        (drops.some((s) => s.interactive) ? ` ${drops.length === 1 ? "它的 Funscript 脚本" : "它们的 Funscript 脚本"}仍会以旧文件名留在磁盘上。` : "") +
         (rating && rating.note ? ` 两份评分不同：${rating.note}。` : "") +
         (lostIds.length ? ` Stash 每个 stash-box 只保留一条关联，因此${lostIds.length === 1 ? "这一条" : "这几条"}不保留：${list(lostIds.map(loser))}。` : ""),
       `Keeps ${label(keep)}. ${parts.length ? `Moves ${list(parts)} from ${from}` : `Nothing to move from ${from}`}, then deletes ${whose}.` +
+        (drops.some((s) => s.interactive) ? ` ${drops.length === 1 ? "Its funscript stays" : "Their funscripts stay"} on the disk under the old name.` : "") +
         (rating && rating.note ? ` The ratings differ: ${rating.note}.` : "") +
         (lostIds.length ? ` Stash keeps one link per stash-box, so ${lostIds.length === 1 ? "this one stays out" : "these stay out"}: ${lostIds.map(loser).join(", ")}.` : "")
     );
@@ -1781,7 +1887,7 @@
     if (opts.sort === "size") ordered = shown.slice().sort((a, b) => b.scenes - a.scenes);
     else if (isOrdinal(dimId) && opts.sort !== "pull") ordered = shown.slice().sort((a, b) => ordinalKey(dimId, a.value) - ordinalKey(dimId, b.value));
     else ordered = byScore;
-    return { rows: ordered, hidden: rows.length - shown.length, small: rows.filter((r) => r.small).length, minScenes,
+    return { rows: ordered, hidden: rows.length - shown.length, small: rows.filter((r) => r.small).length, minScenes, unknown: T.total.unknown || 0,
              unsure: shown.filter((r) => !r.sure && !r.small).length, enough: liftTotal(T.total, metric === "o" ? "o" : "plays") >= LIFT_TOT_MIN };
   }
 
@@ -1834,15 +1940,30 @@
     try { stats = JSON.parse(cfg.stats || "{}") || {}; } catch (_) {}
     return { list, stats };
   }
-  // Watched time exists from Lockdown 2.1 (v 3); 2.0 kept it for Edge only.
+  // Watched time exists from the first Lockdown's 2.1 (v 3); its 2.0 kept it for Edge only.
   const ldHasWatch = (e) => e.v >= 3 || (!!e.goal && e.goal.type === "edge" && e.watchedMs > 0);
+  // 2.22.0 (review 2026-12-22, N7): a Lockdown 2 fight is stored as an Edge
+  // run with `fight` ({won, ko, fv: average Focus...}); it has its own board
+  // there, so its own kind here
+  const ldKind = (e) => (e.fight ? "fight" : (e.goal && e.goal.type) || "run");
+  const LD_KINDS = ["fight", "edge", "timer", "finish", "run"];
   function lockdownModel(ld, now) {
     if (!ld) return null;
     const runs = ld.list.filter((e) => e && e.at && (e.result === "done" || e.result === "gaveup"));
     if (!runs.length) return null;
     let done = 0, gaveUp = 0, lockedMs = 0, watchedMs = 0, watchLockedMs = 0, bestHeat = 0, best = null;
     const targets = new Map(), perf = new Map(), weeks = new Map(), byDay = new Map();
+    const bestBy = {}, fights = { n: 0, won: 0, lost: 0, fv: null, fvN: 0 };
+    let fvSum = 0;
     for (const e of runs) {
+      const kd = ldKind(e);
+      if (e.result === "done" && e.score > 0 && (!bestBy[kd] || e.score > bestBy[kd].score)) bestBy[kd] = e;
+      if (e.fight) {
+        fights.n += 1;
+        if (e.result === "done" && e.fight.won) fights.won += 1; else fights.lost += 1;
+        // older fights kept no average: left out, not counted as 0
+        if (typeof e.fight.fv === "number") { fvSum += e.fight.fv; fights.fvN += 1; fights.fv = fvSum / fights.fvN; }
+      }
       const ok = e.result === "done", ms = e.ms || 0, w = ldHasWatch(e) ? e.watchedMs || 0 : 0;
       if (ok) done += 1; else gaveUp += 1;
       lockedMs += ms;
@@ -1879,7 +2000,7 @@
     const ws = weekStart(now), wk = runs.filter((e) => e.at >= ws);
     return {
       runs: Math.max(runs.length, (st.done || 0) + (st.gaveUp || 0)), done: Math.max(done, st.done || 0), gaveUp: Math.max(gaveUp, st.gaveUp || 0),
-      lockedMs: Math.max(lockedMs, st.totalMs || 0), watchedMs, watchLockedMs, bestHeat: Math.max(bestHeat, st.bestHeat || 0), best,
+      fights, bestBy, kept: runs.length, lockedMs: Math.max(lockedMs, st.totalMs || 0), watchedMs, watchLockedMs, bestHeat: Math.max(bestHeat, st.bestHeat || 0), best,
       targets: [...targets.values()].sort((a, b) => b.runs - a.runs || b.ms - a.ms),
       perf, weeks, byDay, week: { runs: wk.length, done: wk.filter((e) => e.result === "done").length },
     };
@@ -2139,9 +2260,21 @@
     };
     const c = cfg && typeof cfg === "object" ? cfg : {};
     const days = read(c.days), tot = read(c.tot);
-    return { days: days || {}, tot: tot || {}, bad: days === null || tot === null };
+    let picOs = c.picOs;
+    if (typeof picOs === "string") try { picOs = JSON.parse(picOs); } catch (_) { picOs = []; }
+    return { days: days || {}, tot: tot || {}, picOs: Array.isArray(picOs) ? picOs : [], bad: days === null || tot === null };
   }
   const posNum = (v) => (typeof v === "number" && isFinite(v) && v > 0 ? v : 0);
+  // 2.22.0 (review 2026-12-22, N6): O's given to a picture, with their time.
+  // Stash keeps only a count for an image, so Slideshow (0.14.0) keeps the time
+  // in its data key picOs, [[ms, imageId], ...], which outlives its 120 days.
+  // Nothing there (an older Slideshow): none, as before. An O given in
+  // Stash's own viewer stays without a date.
+  function pictureOs(ss) {
+    const out = [];
+    for (const x of (ss && Array.isArray(ss.picOs) ? ss.picOs : [])) if (Array.isArray(x) && posNum(x[0]) && x[1]) out.push({ t: x[0], image: String(x[1]) });
+    return out.sort((a, b) => a.t - b.t);
+  }
   // What the Pictures card shows: totals, this week, today, the last 30 days
   // as bars, and performers by time on their pictures, each with how many
   // of theirs were seen (counted as each was first seen) out of their image
@@ -2169,6 +2302,222 @@
       .sort((a, b) => b.s - a.s || b.n - a.n);
     return { secs: posNum(tot.s), seen: posNum(tot.n), week, weekN, today: posNum(day(dayKey(now)).s), bars, daysViewed, top, bad: !!ss.bad };
   }
+
+  // ── 2.21.0: pictures from any viewer ──────────────────────────────────────
+  // Forum: "I mostly watch images and galleries ... could you have the plugin
+  // expose an api ... so that another plugin lightbox could send the data for
+  // image seens / time spent". The contract (README, "For plugin authors"):
+  //   window.dispatchEvent(new CustomEvent("stash:imageviewed", { detail: { imageId, ms, source, galleryId } }))
+  //   or window.Insights.imageViewed(detail)
+  // imageId: Stash's image id; ms: time the picture was on screen since the
+  // viewer's last report for it (one picture may be reported in pieces);
+  // source: a short name for the viewer ("other" when missing); galleryId:
+  // the gallery it was opened from, if any. Stash's own image page and image
+  // viewer are measured here (source "stash"); Slideshow's "slideshow:viewed"
+  // is taken as source "slideshow", so a stash:imageviewed that says
+  // "slideshow" is left out (the same seconds twice).
+  //
+  // Stored under `pics` (JSON):
+  //   days {day: [s, n, ss]}: seconds from every viewer but Slideshow, views
+  //        (every viewer), seconds from Slideshow. Slideshow keeps its own
+  //        time per day (`days`, its last 120, and `tot`) from before Insights
+  //        listened, so a day's time is s + max(ss, Slideshow's own that day):
+  //        the same seconds heard twice count once, and days before 2.21.0
+  //        still show.
+  //   old [s, n, ss]: the days older than PIC_DAYS, added up
+  //   img {id: [s, n, last, gid]}: per image, every viewer (Slideshow too);
+  //        last = the day (days since 1970) it was last viewed, gid the gallery
+  //        it was last opened from ("" none). Past PIC_IMG_MAX plus a slack
+  //        the least recently viewed go, their time and views added to `rest`
+  //        [s, n, images]: the totals never shrink, and a new image is never
+  //        pushed out before it can add up (a "top N by time" cap would).
+  //   src {source: [s, n]}: per viewer, all time
+  // A view: a report for another picture than that viewer's last one, or for
+  // the same one after PIC_VIEW_GAP (Slideshow reports a picture every half
+  // minute and when the tab is left: one view).
+  const PIC_EVENT_MAX_MS = 6 * 3600000, PIC_VIEW_GAP = 10 * 60000, PIC_STASH_MIN_MS = 1000;
+  const PIC_IMG_MAX = 3000, PIC_IMG_SLACK = 300, PIC_DAYS = 400;
+  const PIC_ID = /^\d{1,12}$/, PIC_SRC = /^[a-z0-9][a-z0-9_.-]{0,31}$/;
+  const picObj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+  const picRound = (x) => Math.round(x * 10) / 10;
+  const picDay = (now) => Math.round(dayStart(now) / DAY);
+  function picSum(was, add, n) {
+    const a = Array.isArray(was) ? was : [];
+    return Array.from({ length: n }, (_, i) => picRound((+a[i] || 0) + (+add[i] || 0)));
+  }
+  // A report as it came -> { imageId, ms, source, galleryId }, or null when it
+  // cannot be counted. `source` forces the viewer (Slideshow's own event).
+  function picEvent(d, source) {
+    if (!d || typeof d !== "object") return null;
+    const id = String(d.imageId ?? "").trim(), ms = Number(d.ms);
+    if (!PIC_ID.test(id) || !Number.isFinite(ms) || ms <= 0) return null;
+    const s = String(source || d.source || "other").trim().toLowerCase(), g = String(d.galleryId ?? "").trim();
+    return { imageId: id, ms: Math.min(ms, PIC_EVENT_MAX_MS), source: PIC_SRC.test(s) ? s : "other", galleryId: PIC_ID.test(g) ? g : "" };
+  }
+  const picBatch = () => ({ days: {}, img: {}, src: {} });
+  // One report into a tab's waiting batch (the stored shape); `last` is that
+  // tab's {source: [image id, ms]} for telling a new view. True: a view.
+  function notePic(b, ev, now, last) {
+    const k = dayKey(now), secs = ev.ms / 1000, prev = last[ev.source];
+    const view = !prev || prev[0] !== ev.imageId || now - prev[1] > PIC_VIEW_GAP;
+    last[ev.source] = [ev.imageId, now];
+    const d = b.days[k] || (b.days[k] = [0, 0, 0]);
+    d[ev.source === "slideshow" ? 2 : 0] += secs;
+    const im = b.img[ev.imageId] || (b.img[ev.imageId] = [0, 0, 0, ""]);
+    im[0] += secs; im[2] = Math.max(im[2], picDay(now));
+    if (ev.galleryId) im[3] = ev.galleryId;
+    const sr = b.src[ev.source] || (b.src[ev.source] = [0, 0]);
+    sr[0] += secs;
+    if (view) { d[1] += 1; im[1] += 1; sr[1] += 1; }
+    return view;
+  }
+  // The stored value: {} for nothing yet, null for one that does not read
+  // (the write then stops and leaves it as it is, as watch time does)
+  function parsePics(raw) {
+    if (raw === undefined || raw === null || raw === "") return {};
+    let v = raw;
+    if (typeof raw === "string") { try { v = JSON.parse(raw); } catch (_) { return null; } }
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+  }
+  // A batch added onto what is stored (read-merge-write: two browsers both
+  // add); keys it does not know ride through. `noPrune`: two batches merged.
+  function addPics(stored, b, now, noPrune) {
+    const s = picObj(stored), add = picObj(b);
+    const out = { ...s, v: 1, days: { ...picObj(s.days) }, img: { ...picObj(s.img) }, src: { ...picObj(s.src) } };
+    for (const [k, v] of Object.entries(picObj(add.days))) if (Array.isArray(v)) out.days[k] = picSum(out.days[k], v, 3);
+    for (const [id, v] of Object.entries(picObj(add.img))) {
+      if (!Array.isArray(v)) continue;
+      const was = Array.isArray(out.img[id]) ? out.img[id] : [0, 0, 0, ""];
+      out.img[id] = [picRound((+was[0] || 0) + (+v[0] || 0)), Math.round((+was[1] || 0) + (+v[1] || 0)),
+                     Math.max(+was[2] || 0, +v[2] || 0), String(v[3] || was[3] || "")];
+    }
+    for (const [k, v] of Object.entries(picObj(add.src))) if (Array.isArray(v)) out.src[k] = picSum(out.src[k], v, 2);
+    if (Array.isArray(add.old)) out.old = picSum(s.old, add.old, 3);
+    if (Array.isArray(add.rest)) out.rest = picSum(s.rest, add.rest, 3);
+    return noPrune ? out : prunePics(out, now);
+  }
+  function prunePics(p, now) {
+    const out = { ...p, days: { ...picObj(p.days) }, img: { ...picObj(p.img) } };
+    const cut = dayKey(addDays(dayStart(now), -PIC_DAYS));
+    for (const k of Object.keys(out.days)) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(k) && k < cut && Array.isArray(out.days[k])) { out.old = picSum(out.old, out.days[k], 3); delete out.days[k]; }
+    }
+    const ids = Object.keys(out.img);
+    if (ids.length > PIC_IMG_MAX + PIC_IMG_SLACK) {
+      const v = (id) => (Array.isArray(out.img[id]) ? out.img[id] : [0, 0, 0]);
+      ids.sort((a, b) => (+v(a)[2] || 0) - (+v(b)[2] || 0) || (+v(a)[0] || 0) - (+v(b)[0] || 0));
+      for (const id of ids.slice(0, ids.length - PIC_IMG_MAX)) { const x = v(id); out.rest = picSum(out.rest, [x[0], x[1], 1], 3); delete out.img[id]; }
+    }
+    return out;
+  }
+  // The Pictures card's numbers: Insights' own record with Slideshow's (`ss`,
+  // parseSlideshow's) by the max rule above.
+  function picsModel(pics, ss, now) {
+    const p = picObj(pics), days = picObj(p.days), ssDays = picObj(ss && ss.days), ssTot = picObj(ss && ss.tot);
+    const own = (k) => (Array.isArray(days[k]) ? days[k] : [0, 0, 0]);
+    const secsOn = (k) => posNum(+own(k)[0]) + Math.max(posNum(+own(k)[2]), posNum(+picObj(ssDays[k]).s));
+    const viewsOn = (k) => posNum(+own(k)[1]);
+    const bars = [];
+    for (let i = 29; i >= 0; i--) { const t = addDays(dayStart(now), -i), k = dayKey(t); bars.push({ key: k, from: t, value: secsOn(k), n: viewsOn(k) }); }
+    let week = 0, weekN = 0;
+    for (let i = 0; i < 7; i++) { const k = dayKey(addDays(weekStart(now), i)); week += secsOn(k); weekN += viewsOn(k); }
+    const old = Array.isArray(p.old) ? p.old : [];
+    let ownS = posNum(+old[0]), ownSS = posNum(+old[2]), views = posNum(+old[1]);
+    for (const k of Object.keys(days)) { ownS += posNum(+own(k)[0]); ownSS += posNum(+own(k)[2]); views += viewsOn(k); }
+    // all time: Slideshow's own total or what was heard from it, whichever is more
+    const ssAll = Math.max(ownSS, posNum(ssTot.s));
+    const keys = [...new Set(Object.keys(days).concat(Object.keys(ssDays)))].filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k));
+    const img = picObj(p.img), rest = Array.isArray(p.rest) ? p.rest : [];
+    const src = Object.entries(picObj(p.src)).filter(([, v]) => Array.isArray(v))
+      .map(([k, v]) => ({ source: k, s: k === "slideshow" ? ssAll : posNum(+v[0]), n: posNum(+v[1]) }));
+    if (ssAll > 0 && !src.some((x) => x.source === "slideshow")) src.push({ source: "slideshow", s: ssAll, n: 0 });
+    src.sort((a, b) => b.s - a.s || b.n - a.n);
+    const top = Object.entries(img).filter(([, v]) => Array.isArray(v))
+      .map(([id, v]) => ({ id, s: posNum(+v[0]), n: posNum(+v[1]), gid: String(v[3] || "") }))
+      .sort((a, b) => b.s - a.s || b.n - a.n);
+    const secs = ownS + ssAll;
+    // the first day views were counted (2.22.0, N5); days folded into `old` are earlier still, so then none
+    const since = old.length ? "" : Object.keys(days).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k)).sort()[0] || "";
+    return { since, secs, views, images: Object.keys(img).length + posNum(+rest[2]), today: secsOn(dayKey(now)), week, weekN, bars,
+             daysViewed: keys.filter((k) => secsOn(k) > 0 || viewsOn(k) > 0).length, src, top, ssSeen: posNum(+ssTot.n), any: secs > 0 || views > 0 };
+  }
+  // Stash's viewer: the picture its lightbox shows (its footer links the
+  // image; open without that link: nothing, never the page behind it), else
+  // an image's own page. Lockdown's rule.
+  function pictureHere(pathname, lightboxHref, lightboxOpen) {
+    const m = /\/images\/(\d+)/.exec(lightboxHref || "");
+    if (m) return m[1];
+    if (lightboxOpen) return null;
+    const p = /^\/images\/(\d+)\/?$/.exec(pathname || "");
+    return p ? p[1] : null;
+  }
+  // The gallery it was opened from: the lightbox's gallery link, else a gallery's page
+  function galleryHere(pathname, galleryHref) {
+    const m = /\/galleries\/(\d+)/.exec(galleryHref || "") || /^\/galleries\/(\d+)(?:\/|$)/.exec(pathname || "");
+    return m ? m[1] : "";
+  }
+  // The pictures joined to Stash: each image read by id (aliased findImage:
+  // findImages(ids:) fails whole on one deleted id, as findPerformers does)
+  const IMAGE_WANT = ["id", "title", "date", "o_counter", "paths { thumbnail }", "studio { id name }", "tags { id name }", "performers { id }",
+    "galleries { id title folder { path } }", "visual_files { ... on ImageFile { basename width height } ... on VideoFile { basename width height } }"];
+  const IMAGE_BATCH = 100;
+  function imageQuery(ids, fields) {
+    const ok = (ids || []).map(String).filter((id) => PIC_ID.test(id));
+    return ok.length ? `query { ${ok.map((id, i) => `i${i}: findImage(id: "${id}") { ${fields} }`).join(" ")} }` : "";
+  }
+  const lastPart = (p) => String(p || "").split(/[\\/]/).filter(Boolean).pop() || "";
+  function compactImage(x) {
+    const f = (x.visual_files || [])[0] || {};
+    return { id: String(x.id), title: x.title || f.basename || tc(`图片 ${x.id}`, `Image ${x.id}`), date: x.date || null, o: x.o_counter || 0,
+      shot: (x.paths && x.paths.thumbnail) || null, w: f.width || 0, h: f.height || 0,
+      studio: x.studio ? { id: String(x.studio.id), name: x.studio.name } : null,
+      tags: (x.tags || []).map((t) => [String(t.id), t.name]), perf: (x.performers || []).map((q) => String(q.id)),
+      gals: (x.galleries || []).map((g) => [String(g.id), g.title || lastPart(g.folder && g.folder.path) || tc(`图库 ${g.id}`, `Gallery ${g.id}`)]) };
+  }
+  // What works for you on pictures: each image viewed (or with an O) shaped
+  // as a scene, its views as plays and its seconds as time watched, so
+  // traitRows and rankTraits read it unchanged. Images Stash no longer has
+  // are left out.
+  function imageRows(pics, meta, oImages) {
+    const img = picObj(picObj(pics).img), out = [], seen = new Set();
+    for (const [id, v] of Object.entries(img)) {
+      const m = meta.get(id);
+      if (!m || !Array.isArray(v)) continue;
+      seen.add(id);
+      out.push({ ...m, plays: posNum(+v[1]), playDur: posNum(+v[0]), gid: String(v[3] || "") });
+    }
+    for (const m of oImages || []) if (m && !seen.has(m.id)) { seen.add(m.id); out.push({ ...m, plays: 0, playDur: 0, gid: "" }); }
+    return out;
+  }
+  // Galleries by time on their pictures: the gallery a picture was opened
+  // from when the viewer said, else every gallery it is in
+  function imageGalleries(list) {
+    const by = new Map();
+    for (const r of list || []) {
+      if (!(r.playDur > 0 || r.plays > 0)) continue;   // an O'd picture never viewed adds nothing here
+      const named = r.gid ? r.gals.filter((g) => g[0] === r.gid) : [];
+      const gs = r.gid ? (named.length ? named : [[r.gid, tc(`图库 ${r.gid}`, `Gallery ${r.gid}`)]]) : r.gals;
+      for (const [id, name] of gs) {
+        if (!by.has(id)) by.set(id, { id, name, s: 0, n: 0, images: 0 });
+        const g = by.get(id);
+        g.s += r.playDur; g.n += r.plays; g.images += 1;
+      }
+    }
+    return [...by.values()].sort((a, b) => b.s - a.s || b.n - a.n);
+  }
+  // Performers by time on their pictures, from the join (without Slideshow's own list)
+  function imagePeople(list) {
+    const by = new Map();
+    for (const r of list || []) for (const pid of (r.playDur > 0 || r.plays > 0 ? r.perf : [])) {
+      if (!by.has(pid)) by.set(pid, { id: pid, s: 0, n: 0, images: 0 });
+      const x = by.get(pid);
+      x.s += r.playDur; x.n += r.plays; x.images += 1;
+    }
+    return [...by.values()].sort((a, b) => b.s - a.s || b.n - a.n);
+  }
+  // The groupings a picture has: the performer ones, and of the scene ones those an image has too
+  const IMAGE_TRAITS = SCENE_TRAITS.filter((d) => ["tags", "studio", "cast", "resolution", "era"].includes(d.id))
+    .map((d) => (d.id === "tags" ? { ...d, label: "Image tags", labelZh: "图片标签" } : d));
 
   // ── 2.8: Library to-do, the suite's hub (audit D1) ─────────────────────────
   // Each toolkit registers a connector on load, window.StashSuite.toolkits[id]
@@ -2359,19 +2708,24 @@
       parseSettings, CHOICES, choices, choice, performerReach, collectPlays, activity,
       dayKey, parseDay, daysBetween, weekStart, toMs, fmtDur, fmtBytes, collectOs, countByDay,
       streaks, recordDay, periodBars, calendar, weekdayHour, dayEvents, cupOf, heightGroup, weightGroup, ageAt,
-      ageGroup, careerGroup, naturalGroup, flagOf, lengthGroup, resolutionGroup, eraGroup, castGroup,
+      ageGroup, careerGroup, naturalGroup, flagOf, lengthGroup, resolutionGroup, eraGroup, castGroup, releaseOf, isEpoch, pictureOs, ldKind, partRead, loadLibrary, nearestBar,
       PERFORMER_TRAITS, SCENE_TRAITS, traitRows, liftTone, performerTable, topScenes, library, ratingBands,
       backlog, BACKLOG, encodeCriterion, listUrl, watchPerO, mergeOStats, addWatch, addWatchScenes, fmtWatched, dayRows, yesNo,
       countryCode, codecName, containerName, resBucket, fpsBucket, shapeOf, percentile, fileStats, upgrades, spaceHogs,
-      healthScore, gradeOf, rawAge, dateConflicts, sameNames, futureDates, emptyStudios, shotOn, growth, tagCounts, coTags, networks,
+      healthScore, gradeOf, rawAge, dateConflicts, sameNames, futureDates, emptyStudios, shotOn, growth, goneOf, tagCounts, coTags, networks,
       pairs, newFaces, ageCounts, notable, nonstop,
-      isEfficient, dupChoose, dupPick, mergePlan, boxName, parseDupLog, withDupLog, DUP_LOG_MAX, removeCopies, CODEC_EFF, picQuality, stars, mergeValues, notEfficient, isOrdinal, ordinalKey, strength, rankTraits, liftPos, LIFT_ROW_MIN, LIFT_TOT_MIN, liftSure, pullsOf, tabInView,
+      isEfficient, dupChoose, dupPick, fileStem, sharedStems, mergePlan, boxName, parseDupLog, withDupLog, DUP_LOG_MAX, removeCopies, CODEC_EFF, picQuality, stars, mergeValues, notEfficient, isOrdinal, ordinalKey, strength, rankTraits, liftPos, LIFT_ROW_MIN, LIFT_TOT_MIN, liftSure, pullsOf, tabInView,
       sceneTotals, totalsMatch, activityDiff, mergeScenes, parseLockdown, lockdownModel,
       codecTier, isPoor, tierColor, TIER_COLOR, audioColor, RES_COLOR, CODEC_RANK, nextConfig, withWatch, moviesRenamed,
       mvUrl, toolkitTab, refreshStash, deleteTagFrom, deleteTagName, tagId, tagArmStep, scenesWithTag, tagScenes, untagScenes, tagForDelete, watchKeeper,
       HUB_KNOWN, hubPresent, hubNorm, hubTotals, hubOrder, hubQueue, hubQueueView, hubKeepLost, HUB_LOOK, hubLook, hubPick,
       hubCounts, clockOf, dupNoArg, statsPlace,
-      focusables, keyActs, ago, ACT_SEL, RT, calStep, CAL_KEYS, focusKey, withTab, tabOf, moviesDue, checkFailedText, statsOrLast, CHECK_UNKNOWN };
+      focusables, keyActs, ago, ACT_SEL, RT, calStep, CAL_KEYS, focusKey, withTab, tabOf, moviesDue, checkFailedText, statsOrLast, CHECK_UNKNOWN,
+      // 2.21.0: pictures from any viewer
+      picEvent, notePic, picBatch, parsePics, addPics, prunePics, picsModel, pictureHere, galleryHere, imageQuery, compactImage, imageRows, imageGalleries, imagePeople,
+      IMAGE_TRAITS, IMAGE_WANT, PIC_IMG_MAX, PIC_IMG_SLACK, PIC_DAYS, PIC_VIEW_GAP, PIC_EVENT_MAX_MS, PIC_STASH_MIN_MS,
+      // the live part's (only callable in the second, live test load)
+      recordPic, stashViewTick, stashViewEnd, savePics, flushPics, imageTraitLink };
     // 2.18.0 (audit 2026-12-10, G5-3): a second test load sets
     // __INSIGHTS_TEST_LIVE__ and runs on, so the writes below (removeCopies)
     // can be run against a fake Stash; the first load stops here as before
@@ -2472,9 +2826,10 @@
   }
   // Scenes in full: all of them, the ones a scene filter picks, or a list of
   // ids. Pages of 500 keep each response modest even with long histories.
-  async function readScenes(where, progress) {
+  // `keep` (2.22.0, N9): { from: pages read before, scenes: theirs, page(n, list) }
+  async function readScenes(where, progress, keep) {
     const { full } = await sceneFields();
-    const out = [];
+    const out = keep ? keep.scenes.slice() : [];
     if (where && where.ids) {
       for (let i = 0; i < where.ids.length; i += 500) {
         const d = await gql(`query ($ids: [ID!], $f: FindFilterType) { findScenes(ids: $ids, filter: $f) { scenes { ${full} } } }`,
@@ -2484,11 +2839,13 @@
       }
       return out;
     }
-    for (let page = 1; ; page++) {
+    for (let page = keep ? keep.from + 1 : 1; ; page++) {
       const d = await gql(`query ($f: FindFilterType, $sf: SceneFilterType) { findScenes(filter: $f, scene_filter: $sf) { count scenes { ${full} } } }`,
                           { f: { page, per_page: 500, sort: "id", direction: "ASC" }, sf: where || null });
       const r = d?.findScenes;
-      for (const x of r?.scenes || []) out.push(compactScene(x));
+      const got = (r?.scenes || []).map(compactScene);
+      for (const x of got) out.push(x);
+      if (keep && got.length) await keep.page(page, got);
       if (progress) progress(tc(`${where ? "正在读取改动的场景" : "正在读取你的场景"}… ${fmtN(out.length)} / ${fmtN(r?.count || 0)}`, `${where ? "reading changed scenes" : "Reading your scenes"}… ${fmtN(out.length)} of ${fmtN(r?.count || 0)}`));
       if (!r || !r.scenes.length || out.length >= r.count) break;
     }
@@ -2580,14 +2937,43 @@
   // for anything changed after that.
   // `prev`: what was read before (2.15.3), whose totals stand in when
   // Stash's could not be read this time.
-  async function loadLibrary(progress, prev) {
-    const started = Date.now();
-    const scenes = await readScenes(null, progress);
+  // 2.22.0 (review 2026-12-22, N9): a first read (`resume`) keeps every page
+  // of scenes as it comes, under keys of its own, never the library's, so one
+  // that was stopped (tab closed, a failed request) goes on where it was. The
+  // pages may be hours old by then: `since` is when that read began and
+  // `resumed` tells load() to finish with the quick check.
+  const PART_KEY = "part", PART_DAYS = 7;
+  async function partRead(store) {
+    const m = await store.get(PART_KEY);
+    if (!m || m.v !== PLUGIN_VERSION || !(m.pages > 0) || !(Date.now() - m.started < PART_DAYS * DAY)) return { started: Date.now(), from: 0, scenes: [] };
+    const scenes = [];
+    let from = 0;
+    for (let n = 1; n <= m.pages; n++) {
+      const p = await store.get(`${PART_KEY}:${n}`);
+      if (!Array.isArray(p) || !p.length) break;
+      for (const x of p) scenes.push(x);
+      from = n;
+    }
+    return from ? { started: m.started, from, scenes } : { started: Date.now(), from: 0, scenes: [] };
+  }
+  const PART_STORE = { get: (k) => cacheGet(k), put: (v, k) => cachePut(v, k), del: (ks) => cacheDel(ks) };
+  async function loadLibrary(progress, prev, resume, store = PART_STORE) {
+    const part = resume ? await partRead(store) : null;
+    const started = part ? part.started : Date.now();
+    let pages = part ? part.from : 0;
+    if (part && part.from) progress(tc(`继续上次读取的位置… 保留 ${fmtN(part.scenes.length)} 个场景`, `Going on where the last read stopped… ${fmtN(part.scenes.length)} scenes kept`));
+    const scenes = await readScenes(null, progress, part && { from: part.from, scenes: part.scenes, page: async (n, list) => {
+      await store.put(list, `${PART_KEY}:${n}`);
+      await store.put({ v: PLUGIN_VERSION, started, pages: n }, PART_KEY);
+      pages = n;
+    } });
     const performers = await readPerformers(progress);
     const studios = await readStudios();
     progress(tc("正在统计已填写的项目…", "Counting what is filled in…"));
     const [counts, read] = await Promise.all([loadCounts(), loadStats()]);
-    return { at: Date.now(), since: started, pv: PERF_V, scenes, performers, studios, counts, stats: statsOrLast(read, prev && prev.stats) };
+    if (part) await store.del([PART_KEY, ...Array.from({ length: pages }, (_, i) => `${PART_KEY}:${i + 1}`)]);
+    // (2.20.1: the scenes deleted, recorded before, survive a full read again)
+    return { ...(part && part.from ? { resumed: true } : {}), at: Date.now(), since: started, pv: PERF_V, scenes, performers, studios, counts, stats: statsOrLast(read, prev && prev.stats), ...(prev && prev.gone ? { gone: prev.gone } : {}) };
   }
   // 2.15.3 (audit 2026-11-10): a failed totals read was stored as {} over
   // good ones. Now the last good totals stay, and the toast says so.
@@ -2640,6 +3026,12 @@
       return Array.isArray(list) ? new Map(list.map((t) => [String(t.id), t.name])) : null;
     } catch (e) { log(`Tag list read failed: ${e.message}`); return null; }
   }
+  // 2.20.1: what is kept of a scene deleted, for the growth chart: when it came, its size, when it went
+  const GONE_MAX = 50000;
+  function goneOf(scenes, ids, now) {
+    const want = new Set((ids || []).map(String));
+    return scenes.filter((x) => want.has(String(x.id)) && x.created).map((x) => ({ c: x.created, s: x.size || 0, d: now }));
+  }
   async function syncLibrary(data, progress) {
     const started = Date.now();
     const since = new Date((data.since || data.at || 0) - SINCE_MARGIN).toISOString();
@@ -2657,7 +3049,7 @@
     if (!probe?.s?.count && !people && totalsMatch(sceneTotals(data.scenes), stats)) {
       return { data: { ...data, at: Date.now(), since: started, stats }, changed: tagFix.n };
     }
-    let scenes = data.scenes;
+    let scenes = data.scenes, goneRecs = [];
     const changed = new Set();
     if (probe?.s?.count || !totalsMatch(sceneTotals(scenes), stats)) {
       const fresh = (await readScenes({ updated_at: after }, progress)).concat(await readScenes({ last_played_at: after }, progress));
@@ -2667,12 +3059,14 @@
         const { changed: more, gone } = activityDiff(scenes, await readLight(progress));
         more.forEach((id) => changed.add(id));
         gone.forEach((id) => changed.add(id));
+        goneRecs = goneOf(scenes, gone, Date.now());   // 2.20.1
         scenes = mergeScenes(scenes, more.length ? await readScenes({ ids: more }, progress) : [], gone);
       }
     }
     progress(tc("正在读取演员和工作室…", "reading performers and studios…"));
     const [performers, studios, counts] = await Promise.all([readPerformers(), readStudios(), loadCounts()]);
-    return { data: { at: Date.now(), since: started, pv: PERF_V, scenes, performers, studios, counts, stats }, changed: changed.size + tagFix.n };
+    const allGone = (data.gone || []).concat(goneRecs).slice(-GONE_MAX);
+    return { data: { at: Date.now(), since: started, pv: PERF_V, scenes, performers, studios, counts, stats, ...(allGone.length ? { gone: allGone } : {}) }, changed: changed.size + tagFix.n };
   }
 
   // Metadata health is counted by Stash itself, with the same "is missing"
@@ -2733,7 +3127,7 @@
   // organized, stash-box links, created_at, the lists and markers), ids only.
   const DUP_WANT = ["id", "title", "o_counter", "play_count", "paths { screenshot }", "rating100", "organized", "created_at",
     "code", "details", "director", "date", "urls", "resume_time", "play_duration", "studio { id }", "tags { id }", "performers { id }",
-    "galleries { id }", "groups { group { id } scene_index }", "stash_ids { endpoint stash_id }", "scene_markers { id }"];
+    "galleries { id }", "groups { group { id } scene_index }", "stash_ids { endpoint stash_id }", "scene_markers { id }", "interactive"];
   // 2.17.0 (user: the duplicate finder "needs to be more robust"): Stash
   // compares every scene's phash in one request, minutes on a big library;
   // the suite's 60 s limit cut it off and the second form ran the whole
@@ -2753,7 +3147,7 @@
       return { id: String(s.id), title: s.title || f.basename || tc(`场景 ${s.id}`, `Scene ${s.id}`), o: s.o_counter || 0, plays: s.play_count || 0,
                shot: s.paths?.screenshot || null, fsize: (s.files || []).reduce((a, x) => a + (x.size || 0), 0),
                w: f.width || 0, h: f.height || 0, vc: f.video_codec || "", br: f.bit_rate || 0, dur: f.duration || 0,
-               fps: f.frame_rate || 0, organized: !!s.organized, linked: (s.stash_ids || []).length > 0, created: s.created_at || null,
+               fps: f.frame_rate || 0, organized: !!s.organized, linked: (s.stash_ids || []).length > 0, created: s.created_at || null, script: !!s.interactive,
                fid: f.id ? String(f.id) : null, nfiles: (s.files || []).length, raw: s };
     }));
   }
@@ -2775,7 +3169,7 @@
 
   const MERGE_WANT = ["id", "title", "code", "details", "director", "date", "production_date", "rating100", "organized", "urls", "studio { id }",
     "tags { id }", "performers { id }", "galleries { id }", "groups { group { id } scene_index }", "stash_ids { endpoint stash_id }",
-    "files { id basename width height video_codec }", "o_counter", "play_count", "resume_time", "play_duration", "custom_fields",
+    "files { id basename path width height video_codec }", "interactive", "o_counter", "play_count", "resume_time", "play_duration", "custom_fields",
     "o_history", "play_history", "scene_markers { id title seconds end_seconds primary_tag { id } tags { id } }"];
   // Everything a merge carries over, read fresh at the moment of the merge
   // (not from the scan, which may be minutes old).
@@ -2792,14 +3186,23 @@
   // are deleted from disk. Without it, the copy scenes and their files are
   // deleted outright. Refuses if anything changed since the scan.
   const ARM_MIN_MS = 400;              // click-again: a confirmation sooner than this is a double-click
-  async function removeCopies(keep, drops, merge) {
-    const fresh = await loadForMerge([keep.id].concat(drops.map((s) => s.id)));
-    const [k, ...ds] = fresh;
+  // `stay` (2.22.0): the group's other copies, not ticked, which stay too.
+  async function removeCopies(keep, drops, merge, stay = []) {
+    const fresh = await loadForMerge([keep.id].concat(drops.map((s) => s.id), stay.map((s) => s.id)));
+    const k = fresh[0], ds = fresh.slice(1, drops.length + 1), others = fresh.slice(drops.length + 1).filter(Boolean);
     if (!k) throw new Error(tc("要保留的场景已经不在了", "the scene to keep is gone"));
     if (ds.some((x) => !x)) throw new Error(tc("有一份副本已经不在了", "a copy is already gone"));
     if (keep.fid && String((k.files || [])[0]?.id) !== keep.fid) throw new Error(tc("要保留的场景，其文件在扫描之后变过了", "the kept scene's file changed since the scan"));
+    // 2.22.0 (N1): a script Stash found since the scan: the list never said so, so the choice was made without it
+    if (!k.interactive && ds.some((x, i) => x.interactive && !drops[i].script)) throw new Error(tc("要删除的副本现在有了 Funscript 脚本，而保留的这份没有；请重新读取后再看", "a copy to remove has a funscript now and the kept one has none; read again to see it"));
     const fileIds = ds.flatMap((x) => (x.files || []).map((f) => String(f.id)));
     if (!merge) {
+      // Stash's own delete removes <video name>.funscript without asking whether
+      // another video uses it (pkg/scene/delete.go), so a re-encode beside its
+      // original would take the script of the one that stays
+      if (sharedStems([k].concat(others), ds).length) {
+        throw new Error(tc("要删除的副本与保留的视频文件名相同，会共用同一个 Funscript 脚本，Stash 也会把它一起删掉；请开启把内容转移到保留场景，或给其中一个改名", "a copy to remove and a video that stays have the same file name, so they share one funscript and Stash would delete it too; switch on moving things to the kept scene, or rename one"));
+      }
       await gql(`mutation ($i: ScenesDestroyInput!) { scenesDestroy(input: $i) }`,
                 { i: { ids: ds.map((x) => String(x.id)), delete_file: true, delete_generated: true } });
       return fileIds.length;
@@ -3052,9 +3455,16 @@
       db.transaction("lib", "readwrite").objectStore("lib").put(v, key);
     } catch (e) { log(`Cache write failed: ${e.message}`); }
   }
+  async function cacheDel(keys) {
+    try {
+      const st = (await idb()).transaction("lib", "readwrite").objectStore("lib");
+      for (const k of keys) st.delete(k);
+    } catch (e) { log(`Cache clean-up failed: ${e.message}`); }
+  }
 
-  // ── Suite Data client: the same in every plugin that keeps data (checked
-  // by scripts/check_shared.py; MAINTENANCE §4.24) ────────────────────────
+  // ── Suite Data client: the same in every plugin that keeps data (source:
+  // scripts/shared/suiteData.js, checked by scripts/check_shared.py;
+  // MAINTENANCE §4.24) ────────────────────────────────────────────────────
   // Stash's Settings page re-saves every plugin's config from the copy it
   // loaded when it opened, so data written since can be rolled back (§6
   // "All"). With the Suite Data plugin installed and enabled the data keys
@@ -3072,33 +3482,45 @@
   //   overlay(id, map)     another plugin's map with its stored keys over it
   //   mode()               "store", "config", or "mirror" (Suite Data off or
   //                        not answering after it held this plugin's data)
+  //   unread(key)          why what read() gave for this key is not Suite
+  //                        Data's own ("" when it is, or without Suite Data)
   // The first time a plugin sees Suite Data its data keys are copied in
   // (base revision 0: never over something already there; the config keeps
   // its copy, rule 5). From then on the store is the original and the config
   // a copy (the mirror), rewritten when the store is ahead of it, at most
   // every MIRROR_MS or at once with {mirror: true}: uninstalling Suite Data
   // still leaves a recent copy. A change made in the config while Suite Data
-  // was off is marked and taken back into the store when it answers again;
-  // if the store moved on too, the store's version stays and the other
-  // becomes one of its backups (Your data restores it).
+  // was off or silent is marked, by key, and taken back into the store when it
+  // answers again; if the store moved on too, the store's version stays and
+  // the other becomes one of its backups (Your data restores it). History
+  // (o.joinLogs) is joined instead: nobody's Undo is given up.
+  // What Suite Data refuses (too big, damaged) is said and written nowhere:
+  // that is an answer, not silence (review 2026-12-22, S1).
   function suiteData(o) {
     const MARK = "suiteDataMirror", MIRROR_MS = o.mirrorMs || 5 * 60 * 1000, TRIES = 6;
     // o.unmirrored: data keys (logs) left out of the copy in the config. Every
     // plugin reads the config, and the logs made it 4 MB (review 2026-11-09).
     // Their revision stays out of the copy's mark too, so a value written in
     // the config while Suite Data was off is never taken for a continuation
-    // of the store's: the store keeps its log, the other becomes a backup.
+    // of the store's.
     const OUT = o.unmirrored || [];
+    // the keys that are a History: a list of { id, at, ... }, joined when two versions meet
+    const LOGS = (o.joinLogs || ["log", "dupLog"]).filter((k) => o.keys.indexOf(k) >= 0);
+    const LOG_ROOM = o.logRoom || 15 * 1024 * 1024;     // Suite Data takes 16 MB a key
     const name = o.label || o.id;
-    const S = { inst: null, err: false, syncing: null, revs: {}, vals: {}, loaded: false, at: 0, mrevs: {}, timer: 0, told: "", chain: Promise.resolve() };
+    const S = { inst: null, err: false, syncing: null, revs: {}, vals: {}, unread: {}, loaded: false, at: 0, mrevs: {}, timer: 0, told: "", chain: Promise.resolve(),
+                taken: 0, left: null, gen: 0, flight: null };
     const own = (k) => o.keys.indexOf(k) >= 0;
     const same = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
     const mark = (m) => { try { const v = JSON.parse((m && m[MARK]) || "null"); return v && typeof v === "object" ? v : null; } catch (_) { return null; } };
     const tell = (text) => { if (S.told !== text) { S.told = text; try { if (o.notify) o.notify(text); } catch (_) {} } };
+    const wait = o.wait || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    // the keys a mark not yet taken back names ([]: none, or one without names)
+    const marked = (mk) => (mk && mk.dirty && mk.dirty !== S.taken && Array.isArray(mk.keys) ? mk.keys : []);
     async function op(args) {
       const d = await o.gql(`mutation ($a: Map) { runPluginOperation(plugin_id: "SuiteData", args: $a) }`, { a: args });
       const r = d && d.runPluginOperation;
-      if (!r || typeof r !== "object") throw new Error("Suite Data did not answer");
+      if (!r || typeof r !== "object") throw new Error(tc("Suite Data 没有响应", "Suite Data did not answer"));
       return r;
     }
     // Installed and enabled? Asked once per page for every plugin; a failed
@@ -3116,7 +3538,49 @@
       w.__suiteDataProbe = rec;
       return rec.promise;
     }
-    function absorb(items) {
+    // The first question of every plugin on a page, in one call (review S4:
+    // each is a process on the server, and a page load started a dozen). The
+    // one that comes first waits a moment for the others and asks for all.
+    // One that fails, or a Suite Data that does not know the question: each
+    // asks for itself. Only while the page loads; later there is nobody to
+    // wait for.
+    const ASK = { mode: "get", plugin: o.id, keys: JSON.stringify(o.keys) };
+    function askTogether() {
+      const w = typeof window !== "undefined" ? window : {};
+      const early = o.wait || (typeof performance !== "undefined" && performance.now && performance.now() < 20000);
+      if (!early || w.__suiteDataAlone) return op(ASK);
+      let q = w.__suiteDataAsk;
+      if (!q) {
+        q = w.__suiteDataAsk = { list: [], done: null };
+        q.done = wait(40).then(async () => {
+          w.__suiteDataAsk = null;
+          if (q.list.length < 2) return null;
+          const wants = {};
+          q.list.forEach((x) => { wants[x.id] = x.keys; });
+          try { return (await op({ mode: "getmany", wants: JSON.stringify(wants) })).plugins || null; }
+          catch (e) { if (/unknown mode/i.test((e && e.message) || "")) w.__suiteDataAlone = true; return null; }
+        });
+      }
+      q.list.push({ id: o.id, keys: o.keys });
+      return q.done.then((all) => {
+        const r = all && all[o.id];
+        return r && r.items && !r.error ? r : op(ASK);
+      });
+    }
+    // Several reads at once share one question, unless a write came between.
+    function get() {
+      if (S.flight && S.flight.gen === S.gen) return S.flight.p;
+      const f = { gen: S.gen, p: null };
+      f.p = (S.loaded ? op(ASK) : askTogether()).then((r) => { if (S.flight === f) S.flight = null; if (f.gen === S.gen) absorb(r); return f.gen === S.gen; },
+        (e) => { if (S.flight === f) S.flight = null; throw e; });
+      S.flight = f;
+      return f.p;
+    }
+    async function fetchAll() {
+      for (let i = 0; i < 3; i++) if (await get()) return;     // a write went by while this was read: read again
+      absorb(await op(ASK));
+    }
+    function take(items) {
       Object.keys(items || {}).forEach((k) => {
         if (!own(k)) return;
         const it = items[k];
@@ -3124,47 +3588,164 @@
         else { delete S.revs[k]; delete S.vals[k]; }
       });
     }
+    // a whole answer: what it has, and what Suite Data could not read
+    function absorb(r) {
+      const bad = r.errors || {};
+      // one that did not read and does now: first contact again, for what was left aside
+      if (S.loaded && Object.keys(S.unread).some((k) => !bad[k] && r.items && r.items[k])) S.loaded = false;
+      S.unread = {};
+      Object.keys(bad).forEach((k) => { if (own(k)) { S.unread[k] = String(bad[k] || tc("读不出来", "it does not read")); delete S.revs[k]; delete S.vals[k]; } });
+      const un = Object.keys(S.unread);
+      if (un.length) tell(`${name}: ${tc(`Suite Data 无法使用 ${un.join(", ")}（${S.unread[un[0]]}）。这里显示的是插件设置里的副本；在「Your data」里恢复较早版本之前，对它的更改不会保存。`, `Suite Data cannot use ${un.join(", ")} (${S.unread[un[0]]}). Its copy in the plugin settings is shown, and changes to it are not saved until an earlier version is restored under Your data.`)}`);
+      take(r.items);
+    }
     function over(mine) {
-      const m = { ...mine };
+      const m = { ...mine }, mk = S.loaded ? [] : marked(mark(mine));
       o.keys.forEach((k) => {
-        if (!S.revs[k]) return;
+        // while Suite Data is silent, what was changed since is in the config
+        if (!S.revs[k] || mk.indexOf(k) >= 0) return;
         if (S.vals[k] === null || S.vals[k] === undefined) delete m[k]; else m[k] = S.vals[k];
       });
       return m;
     }
+    // true: written. false: someone else wrote first, theirs is read.
+    // Throws with `refused` when Suite Data answered that it will not take it.
     async function put(items, by) {
-      const r = await op({ mode: "put", plugin: o.id, items: JSON.stringify(items), by: by || name });
-      if (r.ok) Object.keys(items).forEach((k) => { S.revs[k] = r.revs[k]; S.vals[k] = items[k].value; });
-      else absorb(r.conflict);
+      S.gen++;
+      let r;
+      try { r = await op({ mode: "put", plugin: o.id, items: JSON.stringify(items), by: by || name, refusals: 1 }); }
+      catch (e) {
+        // Suite Data before 1.3.0 raises for this
+        const m = /\/(\w+) is \d+ KB, over the \d+ KB a key may hold/.exec((e && e.message) || "");
+        if (!m || !items[m[1]]) throw e;
+        r = { ok: false, refused: { [m[1]]: m[0].slice(1) } };
+      } finally { S.gen++; }
+      const no = Object.keys(r.refused || {});
+      if (no.length) { const e = new Error(tc(`Suite Data 未接收它（${r.refused[no[0]]}）；什么也没保存`, `Suite Data did not take it (${r.refused[no[0]]}); nothing was saved`)); e.refused = r.refused; throw e; }
+      if (r.ok) Object.keys(items).forEach((k) => { S.revs[k] = r.revs[k]; S.vals[k] = items[k].value; delete S.unread[k]; });
+      else take(r.conflict);
       return !!r.ok;
+    }
+    // ── two versions of a History ──
+    const list = (v) => { try { const l = typeof v === "string" ? JSON.parse(v) : v; return Array.isArray(l) ? l : null; } catch (_) { return null; } };
+    // what changes on an entry after it is made does not make it another entry
+    const LATER = ["undone", "undoneAt", "undoing", "undoWhy", "sha", "open", "gone", "let"];
+    const canon = (x) => (Array.isArray(x) ? x.map(canon) : x && typeof x === "object" ? Object.keys(x).sort().map((k) => [k, canon(x[k])]) : x);
+    const bare = (x) => { if (!x || typeof x !== "object" || Array.isArray(x)) return JSON.stringify(x); const c = { ...x }; LATER.forEach((k) => { delete c[k]; }); return JSON.stringify(canon(c)); };
+    function joinBatch(a, b) {
+      const m = { ...a };
+      if (b.undone && !a.undone) m.undone = b.undone;
+      Object.keys(b).forEach((k) => {
+        if (!Array.isArray(b[k])) { if (m[k] === undefined) m[k] = b[k]; return; }
+        if (!Array.isArray(m[k])) { if (m[k] === undefined) m[k] = b[k]; return; }
+        const at = new Map(m[k].map((x, i) => [bare(x), i]));
+        const l = m[k].slice();
+        b[k].forEach((x) => {
+          const i = at.get(bare(x));
+          if (i === undefined) l.push(x);
+          else if (x && x.undone && l[i] && !l[i].undone) l[i] = { ...l[i], undone: x.undone };
+        });
+        m[k] = l;
+      });
+      return m;
+    }
+    // the store's list with what only the other has: batches by id, entries
+    // inside a shared one; taken back on either side counts. null: not two lists.
+    function joinLogs(theirs, mine) {
+      const a = list(theirs), b = list(mine);
+      if (!a || !b) return null;
+      const out = a.slice(), has = new Set(a.map(bare));
+      let added = false;
+      b.forEach((x) => {
+        const i = x && x.id !== undefined ? out.findIndex((y) => y && y.id === x.id) : -1;
+        if (i >= 0) out[i] = joinBatch(out[i], x);
+        else if (!has.has(bare(x))) { out.push(x); added = true; }
+      });
+      if (added && out.every((x) => x && typeof x.at === "number")) {
+        const l = a.length > 1 ? a : b, down = l.length > 1 && l[0].at > l[l.length - 1].at;
+        out.sort((x, y) => (down ? y.at - x.at : x.at - y.at));
+      }
+      return out;
+    }
+    // A History too big for Suite Data: the oldest batches go (taken back ones
+    // first), never one this write changed, which says how many went (`let`).
+    function fit(k, was, value) {
+      if (typeof value !== "string" || value.length < LOG_ROOM / 3) return { value, gone: 0 };
+      const size = (x) => JSON.stringify(JSON.stringify(x)).replace(/[^\x00-\x7f]/g, "xxx").length + 2;
+      const l = list(value);
+      if (!l) return { value, gone: 0 };
+      const old = new Set((list(was) || []).map((x) => JSON.stringify(x)));
+      const rows = l.map((x) => ({ x, n: size(x), mine: !old.has(JSON.stringify(x)) }));
+      let sum = rows.reduce((n, r) => n + r.n, 100), gone = 0;
+      while (sum > LOG_ROOM) {
+        const free = rows.filter((r) => !r.mine);
+        if (!free.length) throw new Error(tc("历史记录已满：仅这一条就占满了，因此未保存", "History is full: this alone fills it, so it was not saved"));
+        const back = free.filter((r) => r.x && r.x.undone);
+        const go = (back.length ? back : free).reduce((a, b) => (((b.x && b.x.at) || 0) < ((a.x && a.x.at) || 0) ? b : a));
+        rows.splice(rows.indexOf(go), 1);
+        sum -= go.n; gone++;
+      }
+      if (gone) { const r = rows.find((x) => x.mine && x.x && typeof x.x === "object"); if (r) r.x = { ...r.x, let: (r.x.let || 0) + gone }; }
+      return { value: gone ? JSON.stringify(rows.map((r) => r.x)) : value, gone };
+    }
+    const fullNote = (n) => tell(`${name}: ${tc(`历史记录已满。腾出空间移除了${n === 1 ? "最早的一条记录" : `最早的 ${fmtN(n)} 条记录`}；${n === 1 ? "它" : "它们"}已无法撤销。`, `History was full. The ${n === 1 ? "oldest entry" : `${n} oldest entries`} went to make room; ${n === 1 ? "it" : "they"} can no longer be undone.`)}`);
+    // Data keys only the config has go in: all at once, and when that does
+    // not go, one by one, so one bad key does not keep the others out.
+    async function copyIn(mine) {
+      const todo = () => o.keys.filter((k) => mine[k] !== undefined && !S.revs[k] && !S.unread[k]);
+      const send = (ks) => { const items = {}; ks.forEach((k) => { items[k] = { value: mine[k], base: 0 }; }); return put(items, "copied from the plugin settings"); };
+      if (!todo().length) return;
+      try { if (await send(todo())) return; } catch (_) {}
+      for (const k of todo()) {
+        if (S.revs[k]) continue;
+        try { await send([k]); }
+        catch (e) {
+          if (!e.refused) { absorb(await op(ASK)); if (S.revs[k] || S.unread[k]) continue; }   // it went in all the same, or it is named; no answer at all throws
+          S.unread[k] = (e.refused && e.refused[k]) || e.message;
+        }
+      }
     }
     // First contact: read the store, copy in what it lacks, take back what
     // was changed in the config while Suite Data was off.
     async function sync(mine) {
-      absorb((await op({ mode: "get", plugin: o.id, keys: JSON.stringify(o.keys) })).items);
-      const mk = mark(mine), fresh = {}, back = [];
-      o.keys.forEach((k) => {
-        if (mine[k] === undefined) return;
-        if (!S.revs[k]) fresh[k] = { value: mine[k], base: 0 };
-        else if (mk && mk.dirty && !same(mine[k], S.vals[k])) back.push(k);
-      });
-      if (Object.keys(fresh).length && !(await put(fresh, "copied from the plugin settings"))) {
-        // another tab copied first: what it wrote stands, the rest goes in
-        const left = {};
-        Object.keys(fresh).forEach((k) => { if (!S.revs[k]) left[k] = fresh[k]; });
-        if (Object.keys(left).length) await put(left, "copied from the plugin settings");
-      }
-      for (const k of back) {
-        const base = S.revs[k], theirs = S.vals[k];
-        if (mk.revs && mk.revs[k] === base) {
+      await fetchAll();
+      const mk = mark(mine), dirty = !!(mk && mk.dirty && mk.dirty !== S.taken);
+      // A mark without names is from before 2026-12-22. The server part wrote
+      // such a mark on the whole copy when one answer was missed, and lists
+      // nobody had touched came back over newer ones: not trusted, the store
+      // stays and what differs becomes a backup.
+      const named = dirty && Array.isArray(mk.keys);
+      const loose = dirty && (!named || !!mk.loose), sure = (k) => named && mk.keys.indexOf(k) >= 0;
+      const back = !dirty ? [] : o.keys.filter((k) => mine[k] !== undefined && S.revs[k] && (loose || sure(k)) && !same(mine[k], S.vals[k]));
+      await copyIn(mine);
+      const kept = [], no = [];
+      for (const k of back) try {
+        if (S.unread[k] || same(mine[k], S.vals[k])) continue;
+        const theirs = S.vals[k], base = S.revs[k];
+        const joined = LOGS.indexOf(k) >= 0 ? joinLogs(theirs, mine[k]) : null;
+        if (joined) {
+          for (let l = joined, i = 0; l && i < TRIES; i++, l = joinLogs(S.vals[k], mine[k])) {
+            const all = JSON.stringify(l), f = fit(k, all, all);
+            if (same(f.value, S.vals[k]) || (await put({ [k]: { value: f.value, base: S.revs[k] } }, "joined after Suite Data was off"))) { if (f.gone) fullNote(f.gone); break; }
+          }
+        } else if (sure(k) && mk.revs && mk.revs[k] === base) {
           await put({ [k]: { value: mine[k], base } }, "changed while Suite Data was off");
         } else {
           // both moved on: the store's version stays, the other is a backup
           if (await put({ [k]: { value: mine[k], base } }, "kept from the plugin settings"))
             await put({ [k]: { value: theirs, base: S.revs[k] } }, "store version kept");
-          tell(`${name}: ${tc("在 Suite Data 关闭期间所做的更改已作为备份保留（Suite Data，Your data）。", "changes made while Suite Data was off were kept as a backup (Suite Data, Your data).")}`);
+          kept.push(k);
         }
+      } catch (e) {
+        if (!e.refused) throw e;
+        no.push(k);
+        tell(`${name}: ${tc(`Suite Data 关闭期间所做的一项更改仍停留在插件设置中：${e.message}`, `a change made while Suite Data was off stays in the plugin settings: ${e.message}`)}`);
       }
+      if (kept.length) tell(`${name}: ${tc(`Suite Data 关闭期间所做的更改已作为 ${kept.join(", ")} 的备份保留（Suite Data，Your data）。`, `changes made while Suite Data was off were kept as a backup of ${kept.join(", ")} (Suite Data, Your data).`)}`);
+      // a marked key Suite Data cannot use now keeps its mark, for when it can
+      const left = named ? mk.keys.filter((k) => S.unread[k] || no.indexOf(k) >= 0) : [];
+      S.left = left.length ? { dirty: mk.dirty, keys: left, revs: mk.revs || {} } : null;
+      if (dirty && !left.length) S.taken = mk.dirty;
       S.at = (mk && !mk.dirty && mk.at) || 0;
       S.mrevs = (mk && !mk.dirty && mk.revs) || {};
       S.loaded = true;
@@ -3187,10 +3768,16 @@
     function mirror() {
       const run = S.chain.then(async () => {
         if (!S.loaded || S.err) return;
-        const next = over(await o.readConfig());
+        const cfg = await o.readConfig(), mk = mark(cfg);
+        // another tab marked a change since: it is taken back first, not written over
+        if (mk && mk.dirty && mk.dirty !== S.taken && !(S.left && S.left.dirty === mk.dirty)) { S.loaded = false; return; }
+        const next = over(cfg), wait4 = (k) => !!S.left && S.left.keys.indexOf(k) >= 0;
         const revs = { ...S.revs };
-        OUT.forEach((k) => { delete next[k]; delete revs[k]; });
-        next[MARK] = JSON.stringify({ at: Date.now(), revs, ...(OUT.length ? { out: OUT } : {}) });
+        if (S.left) S.left.keys.forEach((k) => { if (cfg[k] !== undefined) next[k] = cfg[k]; });
+        // only what the store has leaves the config: the rest is the one copy there is
+        OUT.forEach((k) => { if (S.revs[k] && !wait4(k)) delete next[k]; delete revs[k]; });
+        next[MARK] = JSON.stringify({ at: Date.now(), revs: S.left ? { ...revs, ...S.left.revs } : revs, ...(OUT.length ? { out: OUT } : {}),
+                                      ...(S.left ? { dirty: S.left.dirty, keys: S.left.keys } : {}) });
         await o.writeConfig(next, { copy: true });   // the mirror itself: a plugin may skip its refetch
         S.at = Date.now();
         S.mrevs = revs;
@@ -3216,31 +3803,44 @@
       tell(`${name}: ${tc("Suite Data 已关闭", "Suite Data is off")}; ${tc("使用插件设置里的副本", "using the copy in the plugin settings")}${mk.at ? " from " + new Date(mk.at).toLocaleString() : ""}.`);
     }
     // The config alone, as before Suite Data. Once Suite Data held this
-    // plugin's data, a changed data key is marked for taking back.
+    // plugin's data, a changed data key is marked for taking back: by name,
+    // with the revision the first change since was based on.
     async function configUpdate(mine, fn, cur, opt) {
       const base = cur || mine;
       const next = fn({ ...base });
       if (next === null || next === undefined) return next;
-      const mk = mark(mine);
-      if ((mk || cur) && o.keys.some((k) => !same(base[k], next[k])))
-        next[MARK] = JSON.stringify({ ...(mk || {}), dirty: Date.now(), revs: cur ? { ...S.revs } : ((mk && mk.revs) || {}) });
+      const mk = mark(mine), changed = o.keys.filter((k) => !same(base[k], next[k]));
+      if ((mk || cur) && changed.length) {
+        const old = marked(mk), revs = { ...((mk && mk.revs) || {}) };
+        if (cur) o.keys.forEach((k) => { if (old.indexOf(k) < 0 && S.revs[k]) revs[k] = S.revs[k]; });
+        const loose = mk && mk.dirty && mk.dirty !== S.taken && (mk.loose || !Array.isArray(mk.keys)) ? { loose: 1 } : {};
+        next[MARK] = JSON.stringify({ ...(mk || {}), ...loose, dirty: Date.now(), revs, keys: old.concat(changed.filter((k) => old.indexOf(k) < 0)) });
+      }
       await o.writeConfig(next, opt || {});
       return next;
     }
     // A "no" is kept only when Stash answered it. 2026-12-05: one failed ask
     // (Stash busy at load) made Suite Data count as off until a reload, and
-    // every write of that page went to the plugin settings.
-    async function useStore() {
+    // every write of that page went to the plugin settings. 2026-12-22: with a
+    // mark in the config Suite Data was here before, so a failed ask is asked
+    // once more at once.
+    async function useStore(mine) {
       const w = typeof window !== "undefined" ? window : {};
-      if (S.inst === null || (S.inst === false && !(w.__suiteDataProbe && w.__suiteDataProbe.ok))) S.inst = await installed();
+      const sure = () => !!(w.__suiteDataProbe && w.__suiteDataProbe.ok);
+      if (S.inst === null || (S.inst === false && !sure())) {
+        S.inst = await installed();
+        if (!S.inst && !sure() && mark(mine)) {
+          if (w.__suiteDataProbe && !w.__suiteDataProbe.second) { w.__suiteDataProbe = null; S.inst = await installed(); if (w.__suiteDataProbe) w.__suiteDataProbe.second = true; }
+        }
+      }
       return S.inst;
     }
     async function read(given) {
       const mine = given || await o.readConfig();
-      if (!(await useStore())) { off(mine); return mine; }
+      if (!(await useStore(mine))) { off(mine); return mine; }
       try {
+        if (S.loaded) await fetchAll();
         if (!S.loaded) await ensure(mine);
-        else absorb((await op({ mode: "get", plugin: o.id, keys: JSON.stringify(o.keys) })).items);
         S.err = false;
         plan(false, mine);
         return over(mine);
@@ -3253,25 +3853,42 @@
     function update(fn, opt) {
       const run = S.chain.then(async () => {
         const mine = await o.readConfig();
-        if (!(await useStore())) { off(mine); return configUpdate(mine, fn, null, opt); }
+        if (!(await useStore(mine))) { off(mine); return configUpdate(mine, fn, null, opt); }
+        const fallBack = (e) => { failed(mine, e); return configUpdate(mine, fn, Object.keys(S.revs).length ? over(mine) : null, opt); };
         try {
           if (!S.loaded) await ensure(mine);
-        } catch (e) { failed(mine, e); return configUpdate(mine, fn, Object.keys(S.revs).length ? over(mine) : null, opt); }
+        } catch (e) { return fallBack(e); }
+        let lost = 0;
         for (let i = 0; i < TRIES; i++) {
           const cur = over(mine);
           const next = fn({ ...cur });
           if (next === null || next === undefined) return next;
           const items = {};
+          let gone = 0;
           o.keys.forEach((k) => {
-            if (S.revs[k] ? !same(S.vals[k], next[k]) : next[k] !== undefined)
-              items[k] = { value: next[k] === undefined ? null : next[k], base: S.revs[k] || 0 };
+            if (S.unread[k]) {
+              if (!same(cur[k], next[k])) throw new Error(tc(`Suite Data 无法使用它的 ${k}（${S.unread[k]}）；什么也没保存`, `Suite Data cannot use its ${k} (${S.unread[k]}); nothing was saved`));
+              return;
+            }
+            if (S.revs[k] ? !same(S.vals[k], next[k]) : next[k] !== undefined) {
+              let value = next[k] === undefined ? null : next[k];
+              if (LOGS.indexOf(k) >= 0) { const f = fit(k, cur[k], value); value = f.value; gone += f.gone; if (f.gone) next[k] = value; }
+              items[k] = { value, base: S.revs[k] || 0 };
+            }
           });
           if (Object.keys(items).length) {
-            let ok;
+            let ok = false;
             try { ok = await put(items); }
-            catch (e) { failed(mine, e); return configUpdate(mine, fn, cur, opt); }
+            catch (e) {
+              if (e.refused) throw e;
+              // no answer, but it may have gone in: look before it is made again
+              try { absorb(await op(ASK)); } catch (_) { return fallBack(e); }
+              ok = Object.keys(items).every((k) => S.revs[k] && same(S.vals[k], items[k].value));
+              if (!ok && lost++) return fallBack(e);
+            }
             if (!ok) continue;      // someone else wrote first: run fn again on theirs
           }
+          if (gone) fullNote(gone);
           S.err = false;
           // a setting the plugin's own UI changed goes to the config as before
           const changed = Object.keys({ ...mine, ...next }).filter((k) => !own(k) && k !== MARK && !same(mine[k], next[k]));
@@ -3288,10 +3905,11 @@
       S.chain = run.catch(() => {});
       return run;
     }
-    async function overlay(id, map) {
+    // `keys`: only those (a History can be megabytes)
+    async function overlay(id, map, keys) {
       try {
-        if (!(await useStore())) return map;
-        const r = await op({ mode: "get", plugin: id });
+        if (!(await useStore(map))) return map;
+        const r = await op({ mode: "get", plugin: id, ...(keys ? { keys: JSON.stringify(keys) } : {}) });
         const m = { ...(map || {}) };
         Object.keys(r.items || {}).forEach((k) => {
           const v = r.items[k] && r.items[k].value;
@@ -3301,9 +3919,10 @@
       } catch (_) { return map; }
     }
     return {
-      read, update, overlay,
+      read, update, overlay, joinLogs,
       mirror: () => (S.inst && S.loaded ? mirror() : Promise.resolve()),
       mode: () => (S.inst ? (S.err ? "mirror" : "store") : S.told ? "mirror" : "config"),
+      unread: (k) => S.unread[k] || (S.inst && S.err && !S.revs[k] ? tc("Suite Data 没有响应", "Suite Data did not answer") : !S.inst && S.told && OUT.indexOf(k) >= 0 ? tc("Suite Data 已关闭，且插件设置里的副本不包含它", "Suite Data is off, and its copy in the plugin settings does not hold this") : ""),
     };
   }
 
@@ -3357,7 +3976,7 @@
   let sdNote = "";                     // Suite Data's notice, on the Actions tab
   // watchScenes grows by a few scenes a day: kept out of the config's copy
   // like the merge log (the day totals in `watch` are still copied)
-  const SD = suiteData({ id: PLUGIN_ID, keys: DATA_KEYS, unmirrored: ["dupLog", "watchScenes"], gql, label: "Insights", readConfig: readOwnConfig, writeConfig: writeOwnConfig,
+  const SD = suiteData({ id: PLUGIN_ID, keys: DATA_KEYS, unmirrored: ["dupLog", "watchScenes", "pics"], gql, label: "Insights", readConfig: readOwnConfig, writeConfig: writeOwnConfig,
                          notify: (t) => { sdNote = t; } });
   function updateConfig(fn) {
     let seen = null;
@@ -3514,6 +4133,97 @@
     const tab = key.split(":")[1];
     try { return Date.now() - (parseInt(localStorage.getItem(`insightsI18nAlive:${tab}`) || "0", 10)) > 3 * 60000; }
     catch (_) { return false; }
+  }
+
+  // ═══ Pictures (2.21.0): Stash's viewer, Slideshow and any viewer that reports ═══
+  // Reports wait in memory (a batch in the stored shape), go into
+  // localStorage when the tab is hidden or left (another tab sends what a
+  // closed one left, as with watch time), and to Stash every 30 s, added
+  // onto what is stored. One recorder for the event, window.Insights and
+  // Stash's viewer.
+  const PICS_PENDING = `insightsPics:${TAB}`;
+  let picWait = picBatch(), picDirty = false;
+  const picLast = {};
+  function recordPic(detail, source) {
+    const ev = picEvent(detail, source);
+    if (!ev) return false;
+    notePic(picWait, ev, Date.now(), picLast);
+    picDirty = true;
+    return true;
+  }
+  const saysSlideshow = (d) => !!d && typeof d === "object" && String(d.source || "").trim().toLowerCase() === "slideshow";
+  // the neutral event, for any plugin's viewer; one that says Slideshow is
+  // Slideshow's own event a second time
+  window.addEventListener("stash:imageviewed", (e) => { const d = e && e.detail; if (!saysSlideshow(d)) recordPic(d); });
+  window.addEventListener("slideshow:viewed", (e) => { const d = e && e.detail; if (d) recordPic({ imageId: d.imageId, ms: d.ms }, "slideshow"); });
+  // the same as a call; whatever another plugin put on window.Insights stays
+  try {
+    const was = window.Insights && typeof window.Insights === "object" ? window.Insights : {};
+    window.Insights = Object.freeze({ ...was, version: PLUGIN_VERSION, imageViewed: (d) => (saysSlideshow(d) ? false : recordPic(d)) });
+  } catch (_) {}
+
+  // Stash's own image page and image viewer, from the 1 s timer: while the
+  // tab is shown and has focus (Slideshow's rule) and Slideshow is not open
+  // over it (it reports its own). A picture is reported when another one
+  // shows, when it stops being looked at, and with each 30 s send; under a
+  // second is not a view.
+  const SV = { id: "", gid: "", ms: 0, at: 0 };
+  function stashViewTick(now) {
+    const dt = SV.at ? Math.min(1000, Math.max(0, now - SV.at)) : 0;
+    SV.at = now;
+    let id = null, gid = "";
+    const ss = window.Slideshow;
+    const focused = document.hasFocus() || !!(window.IntifaceSync && window.IntifaceSync.padFocused && window.IntifaceSync.padFocused());
+    if (document.visibilityState === "visible" && focused && !(ss && typeof ss.isOpen === "function" && ss.isOpen())) {
+      const lb = document.querySelector(".Lightbox");
+      const a = lb && lb.querySelector(".Lightbox-footer a.image-link");
+      id = pictureHere(location.pathname, a ? a.getAttribute("href") : "", !!lb);
+      if (id) { const g = lb && lb.querySelector(".Lightbox-footer a.image-gallery-link"); gid = galleryHere(location.pathname, g ? g.getAttribute("href") : ""); }
+    }
+    if ((id || "") !== SV.id) { stashViewEnd(); SV.id = id || ""; SV.gid = gid; SV.ms = 0; return; }
+    if (id) SV.ms += dt;
+  }
+  function stashViewEnd() {
+    if (SV.id && SV.ms >= PIC_STASH_MIN_MS) recordPic({ imageId: SV.id, ms: SV.ms, galleryId: SV.gid }, "stash");
+    // under a second: kept for the next report of the same picture (another picture starts at 0)
+    if (SV.ms >= PIC_STASH_MIN_MS || !SV.id) SV.ms = 0;
+  }
+  function savePics() {
+    if (!picDirty) return;
+    try { localStorage.setItem(PICS_PENDING, JSON.stringify(picWait)); picDirty = false; } catch (_) {}
+  }
+  let picsBusy = false;
+  async function flushPics() {
+    if (picsBusy) return;
+    stashViewEnd();
+    let batch = picWait;
+    picWait = picBatch(); picDirty = false;
+    try { localStorage.removeItem(PICS_PENDING); } catch (_) {}
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith("insightsPics:") || key === PICS_PENDING || !orphan(key)) continue;
+        const left = parsePics(localStorage.getItem(key));
+        localStorage.removeItem(key);
+        if (left) batch = addPics(batch, left, Date.now(), true);
+      }
+    } catch (_) {}
+    if (!Object.keys(batch.days || {}).length && !Object.keys(batch.img || {}).length) return;
+    picsBusy = true;
+    try {
+      const next = await updateConfig((mine) => {
+        const stored = parsePics(mine.pics);
+        if (stored === null) throw new Error(tc("已保存的图片观看记录读不出来；保持原样未动", "stored picture views could not be read; left as they were"));
+        return { ...mine, pics: JSON.stringify(addPics(stored, batch, Date.now())) };
+      });
+      const p = next && parsePics(next.pics);
+      if (p) { app.pics = p; if (app.model && onStats()) render(); }
+    } catch (_) {
+      // back for the next try, and on disk at once, rather than lost
+      picWait = addPics(picWait, batch, Date.now(), true);
+      picDirty = true;
+      savePics();
+    } finally { picsBusy = false; }
   }
 
   // ═══ UI ════════════════════════════════════════════════════════════════════
@@ -3994,13 +4704,13 @@
         ".sxs-row.sxs-wide > .sxs-l { flex: 1 1 100%; }",
         ".sxs-l { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 160px; }",
         ".sxs-l b { font-weight: 500; color: var(--sx-tx1b, var(--sx-tx)); font-size: 13px; }",
-        ".sxs-l span { color: var(--sx-tx2); font-size: 11.5px; }",
-        ".sxs-in { flex: 1 1 100%; min-width: 0; box-sizing: border-box; background: var(--sx-bg2); color: var(--sx-hi); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 7px;",
+        ".sxs-l span { color: var(--sx-tx2); font-size: 12px; }",
+        ".sxs-in { flex: 1 1 100%; min-width: 0; box-sizing: border-box; background: var(--sx-bg2); color: var(--sx-hi); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 8px;",
         "  padding: 5px 9px; font: inherit; font-size: 13px; box-shadow: inset 0 2px 5px rgba(0,0,0,calc(.5*var(--sx-k, 1))); }",
         ".sxs-in[type=number] { flex: 0 0 120px; }",
         ".sxs-in:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 1px; }",
-        ".sxs-seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: 3px; gap: 2px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 9px; }",
-        ".sxs-seg button { background: none; border: 1px solid transparent; color: var(--sx-tx1b, var(--sx-tx)); font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 7px; cursor: pointer; white-space: nowrap; }",
+        ".sxs-seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: 3px; gap: 2px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 10px; }",
+        ".sxs-seg button { background: none; border: 1px solid transparent; color: var(--sx-tx1b, var(--sx-tx)); font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 8px; cursor: pointer; white-space: nowrap; }",
         ".sxs-seg button:hover { color: var(--sx-hi); }",
         ".sxs-seg button.on { color: var(--sx-hi); background: color-mix(in srgb, var(--sx-bl) 22%, var(--sx-ui2)); border-color: color-mix(in srgb, var(--sx-bl) 50%, transparent); }",
         ".sxs-sw { flex: none; width: 40px; height: 24px; padding: 0; border: 0; border-radius: 12px; background: var(--sx-ui3); position: relative; cursor: pointer; }",
@@ -4143,7 +4853,7 @@
 .ins-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .ins-title { font-size: 22px; font-weight: 700; color: var(--hi); display: flex; align-items: center; gap: 8px; letter-spacing: -.01em; }
 .ins-title .ins-ic { width: 20px; height: 20px; color: var(--acc); }
-.ins-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; padding: 4px; border-radius: 11px; background: var(--bg2);
+.ins-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; padding: 4px; border-radius: 10px; background: var(--bg2);
   border: 1px solid var(--sx-deep); border-bottom-color: var(--ui2); box-shadow: inset 0 2px 4px rgba(0,0,0,calc(.5*var(--sx-k))); }
 .ins-tab { display: inline-flex; align-items: center; gap: 7px; background: none; border: 1px solid transparent; color: var(--tx1b);
   border-radius: 8px; padding: 6px 13px; cursor: pointer; transition: background .12s, color .12s; }
@@ -4154,6 +4864,9 @@
   box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 2px 6px rgba(0,0,0,calc(.4*var(--sx-k))); }
 .ins-tab.on .ins-ic { opacity: 1; }
 .ins-meta { color: var(--tx2); font-size: 12px; display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* the status line takes a row of its own when it and the buttons do not fit side by side (a phone squeezed it under them) */
+.ins-meta { flex-wrap: wrap; }
+.ins-meta .ins-chip { flex: none; white-space: nowrap; }
 .ins-btn { display: inline-flex; align-items: center; gap: 6px; background: linear-gradient(180deg, var(--ui2), var(--ui)); color: var(--tx);
   border: 1px solid var(--sx-line2); border-top-color: var(--ui3); border-radius: 8px; padding: 5px 11px; cursor: pointer;
   box-shadow: 0 1px 2px rgba(0,0,0,calc(.5*var(--sx-k))); }
@@ -4163,13 +4876,13 @@
 .ins-databtn .ins-ic { color: var(--bl); } .ins-databtn.warn, .ins-databtn.warn .ins-ic { color: var(--ye); }
 .ins-ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .ins-progress { padding: 50px 0; text-align: center; color: var(--tx2); }
-.ins-progress .bar { width: 260px; max-width: 80%; height: 6px; margin: 14px auto 0; background: var(--bg2); border-radius: 3px; overflow: hidden;
+.ins-progress .bar { width: 260px; max-width: 80%; height: 6px; margin: 14px auto 0; background: var(--bg2); border-radius: 6px; overflow: hidden;
   box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); }
 .ins-upd.busy { color: var(--sx-cy-tx); }
 .ins-upd.busy::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--cy);
   vertical-align: 1px; animation: insPulse 1s ease-in-out infinite alternate; }
 @keyframes insPulse { from { opacity: .25; } to { opacity: 1; } }
-.ins-progress .bar i { display: block; width: 40%; height: 100%; background: var(--acc); border-radius: 3px; animation: insSlide 1.1s ease-in-out infinite; }
+.ins-progress .bar i { display: block; width: 40%; height: 100%; background: var(--acc); border-radius: 6px; animation: insSlide 1.1s ease-in-out infinite; }
 @keyframes insSlide { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
 .ins-error { padding: 14px 16px; border: 1px solid var(--ins-err-bd); background: var(--ins-err-bg); border-radius: 10px; color: var(--ins-err-tx); }
 
@@ -4182,7 +4895,7 @@
 .ins-grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; margin-bottom: 14px; }
 .ins-grid > .ins-card, .ins-grid3 > .ins-card, .ins-grid > div > .ins-card:last-child { margin-bottom: 0; }
 .ins-ch { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
-.ins-ch b { font-size: 15px; color: var(--hi); font-weight: 600; }
+.ins-ch b { font-size: 16px; color: var(--hi); font-weight: 600; }
 .ins-ch .r { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--tx2); font-size: 12px; flex-wrap: wrap; }
 .ins-badge { width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; flex: none;
   color: var(--c, var(--acc)); background: var(--ui2); background: color-mix(in srgb, var(--c, var(--acc)) 17%, var(--ui));
@@ -4202,8 +4915,8 @@
 .ins-legend2 i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
 
 .ins-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 14px; }
-.ins-tile { position: relative; overflow: hidden; padding: 12px 14px 12px 18px; margin: 0; }
-.ins-tile::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--c); box-shadow: 0 0 12px var(--c); }
+/* 2.20.0 (mechanical pass): no glowing bar down the left (THEME: no side stripes); the icon carries the colour, the top edge a hint of it */
+.ins-tile { position: relative; overflow: hidden; padding: 12px 14px; margin: 0; border-top-color: color-mix(in srgb, var(--c, var(--sx-edge)) 55%, var(--sx-edge)); }
 .ins-tile .l { display: flex; align-items: center; gap: 7px; color: var(--tx2); font-size: 12px; }
 .ins-tile .l .ins-ic { color: var(--c); }
 .ins-tile .v { font-size: 25px; font-weight: 700; line-height: 1.2; margin: 4px 0 2px; color: var(--hi); font-variant-numeric: tabular-nums; }
@@ -4238,57 +4951,58 @@
 .ins-bar.hi i { background: var(--sx-ma-l); background: color-mix(in srgb, var(--c, var(--acc)) 55%, var(--sx-paper)); }
 /* 2.16.1 (design audit): a click bar is at least 24px tall (a zero bar was 5px); its fill stays at the bottom */
 .ins-bar.click { cursor: pointer; min-height: 24px; } .ins-bar.click:hover i { filter: brightness(1.22); }
-.ins-bar em { font-style: normal; font-size: 11.5px; color: var(--tx1b); margin-bottom: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; line-height: 1; }
+.ins-bar em { font-style: normal; font-size: 12px; color: var(--tx1b); margin-bottom: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; line-height: 1; }
 .ins-bar.zero em { color: var(--tx2); }
 .ins-bar.future i { background: transparent; } .ins-bar.future em { visibility: hidden; }
 .ins-xl { display: flex; gap: 3px; margin-top: 5px; }
-.ins-xl span { flex: 1; min-width: 0; text-align: center; font-size: 11.5px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: clip; }
-.ins-chart.dense .ins-bar em { writing-mode: vertical-rl; transform: rotate(180deg); margin-bottom: 4px; font-size: 10px; }
-.ins-chart.dense .ins-xl span { writing-mode: vertical-rl; transform: rotate(180deg); height: 34px; text-align: right; font-size: 10px; overflow: visible; }
+.ins-xl span { flex: 1; min-width: 0; text-align: center; font-size: 12px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: clip; }
+/* 2.20.0 (mechanical pass): 12px sideways (were 10px); barChart() reserves 40px for them (was 34) */
+.ins-chart.dense .ins-bar em { writing-mode: vertical-rl; transform: rotate(180deg); margin-bottom: 4px; font-size: 12px; }
+.ins-chart.dense .ins-xl span { writing-mode: vertical-rl; transform: rotate(180deg); height: 40px; text-align: right; font-size: 12px; overflow: visible; }
 
 /* horizontal rows: label, bar, value */
 .ins-row { display: grid; grid-template-columns: var(--lw, minmax(90px, 160px)) minmax(0, 1fr) var(--vw, 72px); gap: 10px; align-items: center;
-  min-height: 30px; padding: 2px 8px; margin: 0 -8px; border-radius: 7px; font-size: 13px; }
+  min-height: 30px; padding: 2px 8px; margin: 0 -8px; border-radius: 8px; font-size: 13px; }
 .ins-row.has-ic { grid-template-columns: 26px var(--lw, minmax(90px, 160px)) minmax(0, 1fr) var(--vw, 72px); }
 .ins-row.click { cursor: pointer; } .ins-row.click:hover { background: rgba(255,255,255,.04); }
 .ins-row .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 7px; min-width: 0; }
 .ins-row .l span { overflow: hidden; text-overflow: ellipsis; }
 .ins-row .v { text-align: right; color: var(--tx); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ins-row .v small { color: var(--tx2); font-size: 11.5px; margin-left: 4px; }
-.ins-trk { height: 9px; border-radius: 5px; background: var(--bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; }
-.ins-trk i { display: block; height: 100%; border-radius: 5px; background: var(--c, var(--acc)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
+.ins-row .v small { color: var(--tx2); font-size: 12px; margin-left: 4px; }
+.ins-trk { height: 9px; border-radius: 6px; background: var(--bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; }
+.ins-trk i { display: block; height: 100%; border-radius: 6px; background: var(--c, var(--acc)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
 .ins-dual { display: flex; flex-direction: column; gap: 3px; }
 .ins-dual .ins-trk:first-child { height: 6px; } .ins-dual .ins-trk:first-child i { background: var(--tx3); box-shadow: none; }
 
 /* the Files tab reads like a console */
 .ins-con { font-family: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
 .ins-con .ins-row { font-size: 12px; min-height: 26px; }
-.ins-con .hd { display: flex; justify-content: space-between; color: var(--tx2b); letter-spacing: .08em; font-size: 11.5px; margin-bottom: 4px; text-transform: uppercase; }
+.ins-con .hd { display: flex; justify-content: space-between; color: var(--tx2b); letter-spacing: .08em; font-size: 12px; margin-bottom: 4px; text-transform: uppercase; }
 .ins-con table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .ins-con th, .ins-con td { padding: 4px 6px; text-align: right; font-weight: 400; white-space: nowrap; }
-.ins-con th { color: var(--tx2b); font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; }
+.ins-con th { color: var(--tx2b); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
 .ins-con td:first-child, .ins-con th:first-child { text-align: left; }
 .ins-con tr + tr td { border-top: 1px solid var(--ins-div1); }
 .ins-con tr.click { cursor: pointer; } .ins-con tr.click:hover td { background: rgba(255,255,255,.03); }
 .ins-strip { display: flex; flex-wrap: wrap; gap: 8px 26px; margin-bottom: 14px; padding: 12px 16px; }
 /* 2.16.1 (design audit): its clickable items were 19px tall; every item 24px and centred, so the line stays even */
 .ins-strip > * { min-height: 24px; display: inline-flex; align-items: center; }
-.ins-strip span { color: var(--tx2b); margin-right: 6px; letter-spacing: .06em; font-size: 11.5px; text-transform: uppercase; }
+.ins-strip span { color: var(--tx2b); margin-right: 6px; letter-spacing: .06em; font-size: 12px; text-transform: uppercase; }
 .ins-strip b { color: var(--hi); font-weight: 500; }
 #insights [tabindex="0"]:focus-visible, #insights button:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 2px; border-radius: 6px; }
 .ins-strip .warn b { color: var(--sx-ye-tx); }
 .ins-li { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 8px; margin: 0 -8px;
-  border-radius: 7px; min-height: 40px; }
+  border-radius: 8px; min-height: 40px; }
 .ins-li + .ins-li { border-top: 1px solid var(--ins-div2); }
 .ins-li.click { cursor: pointer; } .ins-li.click:hover { background: rgba(255,255,255,.04); }
 .ins-li .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx); }
 .ins-li .sub { color: var(--tx2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ins-li .v { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ins-li.av { grid-template-columns: 36px minmax(0, 1fr) auto; }
-.ins-th { width: 48px; height: 28px; border-radius: 5px; object-fit: cover; background: var(--ui2); display: block; box-shadow: 0 1px 3px rgba(0,0,0,calc(.5*var(--sx-k))); }
+.ins-th { width: 48px; height: 28px; border-radius: 6px; object-fit: cover; background: var(--ui2); display: block; box-shadow: 0 1px 3px rgba(0,0,0,calc(.5*var(--sx-k))); }
 .ins-av { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: var(--ui3); display: flex; align-items: center; object-position: top;
-  justify-content: center; font-size: 11px; font-weight: 700; color: var(--tx); overflow: hidden; box-shadow: 0 0 0 2px var(--ui), 0 0 0 3px var(--c, var(--ui3)); }
-.ins-av.sm { width: 24px; height: 24px; font-size: 9px; }
+  justify-content: center; font-size: 12px; font-weight: 700; color: var(--tx); overflow: hidden; box-shadow: 0 0 0 2px var(--ui), 0 0 0 3px var(--c, var(--ui3)); }
+.ins-av.sm { width: 24px; height: 24px; font-size: 12px; }
 .ins-sq { width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--c, var(--tx1b));
   background: color-mix(in srgb, var(--c, var(--tx2)) 15%, var(--bg2)); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.4*var(--sx-k))); }
 
@@ -4300,44 +5014,46 @@
 .ins-pulls { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .ins-pull { padding: 10px 12px; cursor: pointer; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; }
 .ins-pull:hover { border-bottom-color: var(--tx3); }
-.ins-pull .k { color: var(--tx2b); font-size: 11.5px; text-transform: uppercase; letter-spacing: .07em; grid-column: 1 / -1; }
+.ins-pull .k { color: var(--tx2b); font-size: 12px; text-transform: uppercase; letter-spacing: .07em; grid-column: 1 / -1; }
 .ins-pull .n { font-size: 14px; font-weight: 600; color: var(--hi); display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ins-pull .d { color: var(--tx2); font-size: 12px; grid-column: 1 / -1; }
 .ins-dims { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; align-items: center; }
 .ins-gchips { margin: 0 0 10px; }
-.ins-dims .g { color: var(--tx2b); font-size: 11.5px; text-transform: uppercase; letter-spacing: .07em; margin-right: 4px; min-width: 76px; }
+.ins-dims .g { color: var(--tx2b); font-size: 12px; text-transform: uppercase; letter-spacing: .07em; margin-right: 4px; min-width: 76px; }
 
+/* 2.20.0 (mechanical pass): the calendar and heatmap cells, the legend swatches, the hub's 7px squares, the bars' tops
+   and the flags keep their 2-3px: drawn marks and pictures, not surfaces (6px would make a 7-11px square a circle) */
 .ins-cal { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 1fr); gap: 3px; }
 .ins-cal i { display: block; aspect-ratio: 1; border-radius: 3px; background: var(--h0); cursor: pointer; }
 .ins-cal i.f { background: transparent; cursor: default; }
 .ins-cal i.today { outline: 1.5px solid var(--hi); outline-offset: -1.5px; }
 .ins-cal i:hover:not(.f) { outline: 1.5px solid var(--sx-bl-l); outline-offset: -1.5px; }
-.ins-calm { display: grid; gap: 3px; font-size: 11.5px; color: var(--tx2); margin-bottom: 4px; }
+.ins-calm { display: grid; gap: 3px; font-size: 12px; color: var(--tx2); margin-bottom: 4px; }
 .ins-calm span { white-space: nowrap; overflow: visible; }
 /* 2.15.3 (IN3, audit 2026-11-10): wide things scroll inside their own box on a phone, never the page */
 .ins-scroll { overflow-x: auto; scrollbar-width: thin; }
 .ins-well.ins-con { overflow-x: auto; }
 .ins-gw { position: relative; }
-.ins-gl { position: absolute; font-size: 11.5px; line-height: 1; color: var(--sx-tx2); white-space: nowrap; pointer-events: none; }
+.ins-gl { position: absolute; font-size: 12px; line-height: 1; color: var(--sx-tx2); white-space: nowrap; pointer-events: none; }
 .ins-calm b { color: var(--tx); font-weight: 600; margin-left: 3px; }
-.ins-legend { display: flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--tx2); }
+.ins-legend { display: flex; align-items: center; gap: 3px; font-size: 12px; color: var(--tx2); }
 .ins-legend i { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
-.ins-hm { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)) 34px; gap: 2px; align-items: center; font-size: 11.5px; color: var(--tx2); }
+.ins-hm { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)) 34px; gap: 2px; align-items: center; font-size: 12px; color: var(--tx2); }
 .ins-hm i { display: block; height: 16px; border-radius: 3px; background: var(--h0); }
 .ins-hm .t { text-align: right; color: var(--tx); font-variant-numeric: tabular-nums; }
 .ins-hm .c { text-align: center; color: var(--tx1b); font-variant-numeric: tabular-nums; }
 .ins-day { position: relative; height: 36px; margin: 10px 0 4px; }
-.ins-day .axis { position: absolute; left: 0; right: 0; top: 16px; height: 4px; border-radius: 2px; background: var(--bg2); box-shadow: inset 0 1px 1px rgba(0,0,0,calc(.6*var(--sx-k))); }
+.ins-day .axis { position: absolute; left: 0; right: 0; top: 16px; height: 4px; border-radius: 6px; background: var(--bg2); box-shadow: inset 0 1px 1px rgba(0,0,0,calc(.6*var(--sx-k))); }
 .ins-day .dot { position: absolute; top: 10px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; border: 2px solid var(--ui); cursor: pointer; }
 /* 2.16.1 (design audit): a 24px hit area round each 12-16px dot */
 .ins-day .dot::before { content: ""; position: absolute; left: 50%; top: 50%; width: 24px; height: 24px; transform: translate(-50%, -50%); border-radius: 50%; }
 .ins-day .dot.o { background: var(--o); } .ins-day .dot.p { background: var(--cy); width: 12px; height: 12px; top: 12px; margin-left: -6px; }
-.ins-hours { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--tx2); }
+.ins-hours { display: flex; justify-content: space-between; font-size: 12px; color: var(--tx2); }
 .ins-stats { display: flex; gap: 22px; flex-wrap: wrap; margin: 6px 0 0 38px; }
-.ins-stats span { color: var(--tx2); font-size: 12px; } .ins-stats b { display: block; color: var(--hi); font-size: 19px; font-weight: 700; }
+.ins-stats span { color: var(--tx2); font-size: 12px; } .ins-stats b { display: block; color: var(--hi); font-size: 20px; font-weight: 700; }
 .ins-week { display: flex; align-items: flex-end; gap: 6px; height: 112px; }
-.ins-week div { width: 26px; text-align: center; font-size: 11.5px; color: var(--tx2); display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
-.ins-week i { display: block; border-radius: 5px; background: var(--c, var(--ma)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); margin: 3px 0 4px; }
+.ins-week div { width: 26px; text-align: center; font-size: 12px; color: var(--tx2); display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
+.ins-week i { display: block; border-radius: 6px; background: var(--c, var(--ma)); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); margin: 3px 0 4px; }
 .ins-week i.z { background: var(--ui3); box-shadow: none; }
 .ins-week b { color: var(--hi); font-weight: 600; }
 .ins-week .today { color: var(--hi); }
@@ -4345,19 +5061,19 @@
 .ins-ring svg { position: absolute; inset: 0; }
 .ins-ring .mid { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .ins-ring .mid b { font-size: 26px; color: var(--hi); line-height: 1.05; }
-.ins-ring .mid span { font-size: 11.5px; color: var(--tx2); }
+.ins-ring .mid span { font-size: 12px; color: var(--tx2); }
 .ins-notable { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .ins-nb { margin: 0; padding: 11px 13px; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 2px 10px; align-items: center; }
 .ins-nb .ins-sq { grid-row: span 3; align-self: start; }
-.ins-nb .l { font-size: 11.5px; color: var(--tx2); text-transform: uppercase; letter-spacing: .06em; }
-.ins-nb .v { font-size: 17px; font-weight: 700; color: var(--hi); }
+.ins-nb .l { font-size: 12px; color: var(--tx2); text-transform: uppercase; letter-spacing: .06em; }
+.ins-nb .v { font-size: 18px; font-weight: 700; color: var(--hi); }
 .ins-nb .s { font-size: 12px; color: var(--tx1b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ins-tm { display: flex; flex-wrap: wrap; gap: 4px; height: 168px; align-content: stretch; }
-.ins-tm div { border-radius: 7px; padding: 7px 9px; font-size: 12px; color: var(--sx-on); overflow: hidden; cursor: pointer; min-width: 60px;
+.ins-tm div { border-radius: 8px; padding: 7px 9px; font-size: 12px; color: var(--sx-on); overflow: hidden; cursor: pointer; min-width: 60px;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.25), inset 0 -2px 0 rgba(0,0,0,calc(.2*var(--sx-k))); }
 .ins-tm div:hover { filter: brightness(1.12); }
 .ins-tm b { display: block; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ins-chk { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 9px 8px; margin: 0 -8px; border-radius: 7px; }
+.ins-chk { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 9px 8px; margin: 0 -8px; border-radius: 8px; }
 .ins-chk + .ins-chk { border-top: 1px solid var(--ins-div2); }
 .ins-chk.click { cursor: pointer; } .ins-chk.click:hover { background: rgba(255,255,255,.04); }
 .ins-chk .n { color: var(--tx); } .ins-chk .sub { color: var(--tx2); font-size: 12px; margin-top: 1px; }
@@ -4369,47 +5085,47 @@
 .ins-go { color: var(--sx-bl-tx); font-size: 12px; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .ins-go .ins-ic { width: 13px; height: 13px; }
 .ins-go:hover { color: var(--sx-bl-tx); }
-.ins-cc { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 18px; padding: 0 4px; border-radius: 3px;
-  background: var(--ui3); color: var(--tx); font-size: 11.5px; font-weight: 700; letter-spacing: .05em; flex: none; }
-/* Stash positions .fi absolutely inside its own cards; ours sit in the text */
+.ins-cc { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 18px; padding: 0 4px; border-radius: 6px;
+  background: var(--ui3); color: var(--tx); font-size: 12px; font-weight: 700; letter-spacing: .05em; flex: none; }
+/* Stash positions .fi absolutely inside its own cards; ours sit in the text (!important beats Stash's own .fi rules) */
 .ins-flag { position: static !important; display: inline-block !important; width: 22px !important; height: 16px !important; margin: 0 !important;
   line-height: 16px; border-radius: 3px; flex: none; background-size: cover !important; filter: none !important;
   box-shadow: 0 0 0 1px rgba(0,0,0,calc(.4*var(--sx-k))), 0 1px 2px rgba(0,0,0,calc(.4*var(--sx-k))); }
-.ins-split { display: flex; height: 14px; border-radius: 7px; overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); margin: 4px 0 8px; }
+.ins-split { display: flex; height: 14px; border-radius: 8px; overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); margin: 4px 0 8px; }
 .ins-split i { display: block; height: 100%; box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
 .ins-banner { display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin-bottom: 14px; --c: var(--cy); }
 .ins-banner .ins-btn { margin-left: auto; }
 .ins-scroll { max-height: 420px; overflow-y: auto; overflow-x: hidden; padding: 0 8px; margin: 0 -8px;
   scrollbar-width: thin; scrollbar-color: var(--ui3) transparent; }
-.ins-scroll::-webkit-scrollbar { width: 8px; } .ins-scroll::-webkit-scrollbar-thumb { background: var(--ui3); border-radius: 4px; }
+.ins-scroll::-webkit-scrollbar { width: 8px; } .ins-scroll::-webkit-scrollbar-thumb { background: var(--ui3); border-radius: 6px; }
 /* 2.2 What works: a sidebar of dimensions, rows with a bar centred on 1x */
 .ins-ww { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 16px; align-items: start; }
 .ins-side { display: flex; flex-direction: column; gap: 1px; position: sticky; top: 60px; }
-.ins-side .h { font-size: 11.5px; color: var(--tx2b); letter-spacing: .09em; margin: 8px 8px 4px; }
+.ins-side .h { font-size: 12px; color: var(--tx2b); letter-spacing: .09em; margin: 8px 8px 4px; }
 .ins-side .h:first-child { margin-top: 0; }
-.ins-side-b { text-align: left; background: none; border: 0; color: var(--tx1b); padding: 5px 10px; border-radius: 7px; cursor: pointer; font-size: 13px; }
+.ins-side-b { text-align: left; background: none; border: 0; color: var(--tx1b); padding: 5px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .ins-side-b:hover { color: var(--hi); background: rgba(255,255,255,.03); }
-.ins-side-b.on { color: var(--hi); background: color-mix(in srgb, var(--gr) 18%, var(--ui)); box-shadow: inset 3px 0 0 var(--gr); }
+.ins-side-b.on { color: var(--hi); background: color-mix(in srgb, var(--gr) 18%, var(--ui)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gr) 45%, transparent); }
 .ins-wbody { min-width: 0; max-width: 980px; }
 .ins-lr { display: grid; grid-template-columns: 26px minmax(110px, 210px) minmax(140px, 1fr) 170px 52px; gap: 12px; align-items: center;
-  min-height: 32px; padding: 2px 8px; border-radius: 7px; font-size: 13px; }
+  min-height: 32px; padding: 2px 8px; border-radius: 8px; font-size: 13px; }
 .ins-lr.click { cursor: pointer; } .ins-lr.click:hover { background: rgba(255,255,255,.04); }
-.ins-lr .rk { text-align: right; color: var(--tx2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.ins-lr .rk { text-align: right; color: var(--tx2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .ins-lr .l { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .ins-lr .l span { overflow: hidden; text-overflow: ellipsis; }
 .ins-lr .nums { color: var(--tx2); font-size: 12px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ins-lr.top { background: color-mix(in srgb, var(--gr) 12%, transparent); box-shadow: inset 3px 0 0 var(--gr); }
+.ins-lr.top { background: color-mix(in srgb, var(--gr) 12%, transparent); }
 .ins-lr.top .rk { color: var(--up); font-weight: 700; }
 .ins-lr.top .l { color: var(--hi); font-weight: 600; }
-.ins-lr.ins-axis { min-height: 22px; font-size: 11.5px; color: var(--tx2b); }
+.ins-lr.ins-axis { min-height: 22px; font-size: 12px; color: var(--tx2b); }
 .ins-lr.ins-axis .l { color: var(--tx2); font-weight: 600; }
 .ins-lr .ax { display: flex; justify-content: space-between; }
-.ins-div { position: relative; height: 10px; border-radius: 5px; background: var(--bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); }
+.ins-div { position: relative; height: 10px; border-radius: 6px; background: var(--bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); }
 .ins-div::before { content: ""; position: absolute; left: 50%; top: -4px; bottom: -4px; width: 1px; background: var(--tx3); }
-.ins-div i { position: absolute; top: 1px; bottom: 1px; border-radius: 4px; box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
+.ins-div i { position: absolute; top: 1px; bottom: 1px; border-radius: 6px; box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
 /* 2.2 Where the space goes: a ranked list */
 .ins-sr { display: grid; grid-template-columns: minmax(120px, 240px) minmax(0, 1fr) 80px 46px 96px; gap: 12px; align-items: center;
-  min-height: 30px; padding: 2px 8px; border-radius: 7px; font-size: 13px; }
+  min-height: 30px; padding: 2px 8px; border-radius: 8px; font-size: 13px; }
 .ins-sr.click { cursor: pointer; } .ins-sr.click:hover { background: rgba(255,255,255,.04); }
 .ins-sr .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ins-sr .l small { color: var(--tx2); }
@@ -4419,7 +5135,7 @@
 .ins-data { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 14px; }
 .ins-data svg { width: 14px; height: 14px; flex: none; }
 .ins-opts { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 4px 0 12px; font-size: 12px; color: var(--tx1b); }
-.ins-seg { display: inline-flex; gap: 3px; padding: 3px; border-radius: 9px; background: var(--bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--ui2);
+.ins-seg { display: inline-flex; gap: 3px; padding: 3px; border-radius: 8px; background: var(--bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--ui2);
   box-shadow: inset 0 2px 4px rgba(0,0,0,calc(.5*var(--sx-k))); }
 .ins-seg button { background: none; border: 0; color: var(--tx1b); padding: 4px 11px; border-radius: 6px; cursor: pointer; font-size: 12px; }
 .ins-seg button.on { color: var(--hi); background: color-mix(in srgb, var(--bl) 26%, var(--ui2)); box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 1px 2px rgba(0,0,0,calc(.4*var(--sx-k))); }
@@ -4430,13 +5146,13 @@
 .ins-tog.on i { background: var(--gr); } .ins-tog.on i::after { left: 13px; background: var(--hi); }
 .ins-tog:disabled, .ins-seg button:disabled { opacity: .5; cursor: default; }
 .ins-sum { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; margin-bottom: 10px; font-size: 12px; }
-.ins-sum em { font-style: normal; color: var(--tx2b); letter-spacing: .06em; margin-right: 7px; font-size: 11.5px; text-transform: uppercase; }
+.ins-sum em { font-style: normal; color: var(--tx2b); letter-spacing: .06em; margin-right: 7px; font-size: 12px; text-transform: uppercase; }
 .ins-sum b { color: var(--hi); font-weight: 600; }
 .ins-dups { max-height: 560px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--ui3) transparent; }
 .ins-dg { padding: 6px 0; } .ins-dg + .ins-dg { border-top: 1px solid var(--ins-div1); }
 .ins-dg.review { background: color-mix(in srgb, var(--ye) 6%, transparent); border-radius: 8px; padding: 6px 6px; }
 .ins-dg .why { color: var(--sx-ye-tx); font-size: 12px; display: flex; align-items: center; gap: 6px; margin: 0 0 4px 30px; }
-.ins-cp { display: grid; grid-template-columns: 20px 48px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 34px; font-size: 12.5px; }
+.ins-cp { display: grid; grid-template-columns: 20px 48px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 34px; font-size: 13px; }
 .ins-cp .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ins-cp .m { color: var(--tx2); }
 .ins-cp .v { text-align: right; color: var(--tx2); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -4446,9 +5162,10 @@
 .ins-dg .plan { color: var(--tx); margin-top: 4px; }
 .ins-dlog { margin-top: 10px; } .ins-dlog > div { font-size: 12px; color: var(--tx2); padding: 4px 0; } .ins-dlog > div + div { border-top: 1px solid var(--ins-div1); }
 @media (max-width: 575.98px) { .ins-dg .pick, .ins-dg .plan { margin-left: 30px; } }
-.ins-k { display: inline-block; min-width: 54px; text-align: center; font-size: 11.5px; font-weight: 700; letter-spacing: .05em; padding: 1px 6px; border-radius: 6px; margin-right: 8px; }
+/* 2.20.0: the words are in normal case and the capitals come from CSS, so a screen reader says "Remove", not R-E-M-O-V-E */
+.ins-k { display: inline-block; min-width: 54px; text-align: center; font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; padding: 1px 6px; border-radius: 6px; margin-right: 8px; }
 .ins-k.keep { background: var(--ins-up-bg); color: var(--up); } .ins-k.del { background: var(--ins-down-bg); color: var(--down); } .ins-k.look { background: var(--ins-warn-bg); color: var(--ye); }
-.ins-bx { width: 16px; height: 16px; border-radius: 5px; border: 1px solid var(--tx3); background: var(--bg2); cursor: pointer; padding: 0; position: relative;
+.ins-bx { width: 16px; height: 16px; border-radius: 6px; border: 1px solid var(--tx3); background: var(--bg2); cursor: pointer; padding: 0; position: relative;
   box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); }
 .ins-bx.on { background: var(--re); border-color: var(--sx-re-d); }
 .ins-bx.on::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid var(--sx-bg); border-width: 0 2px 2px 0; transform: rotate(45deg); }
@@ -4460,8 +5177,8 @@
 .ins-btn.danger.armed { background: var(--sx-re-tx); box-shadow: 0 0 0 3px color-mix(in srgb, var(--re) 35%, transparent), 0 1px 2px rgba(0,0,0,calc(.5*var(--sx-k))); }
 .ins-btn:disabled { opacity: .45; cursor: default; filter: none; }
 .ins-run { display: flex; align-items: center; gap: 12px; margin-top: 12px; font-size: 12px; color: var(--tx1b); }
-.ins-run .bar { flex: 0 0 220px; height: 8px; border-radius: 4px; background: var(--bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; }
-.ins-run .bar i { display: block; height: 100%; background: var(--re); border-radius: 4px; transition: width .2s; }
+.ins-run .bar { flex: 0 0 220px; height: 8px; border-radius: 6px; background: var(--bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; }
+.ins-run .bar i { display: block; height: 100%; background: var(--re); border-radius: 6px; transition: width .2s; }
 /* 2.5 Movies: posters are portrait, so their rows are narrower on the left */
 .ins-li.mv { grid-template-columns: 30px minmax(0, 1fr) auto; }
 .ins-poster { width: 30px; height: 44px; border-radius: 6px; object-fit: cover; background: var(--ui2); display: flex; align-items: center;
@@ -4488,8 +5205,19 @@
   .ins-meta { width: 100%; } .ins-meta .ins-upd { flex: 1; min-width: 0; }
   .ins-tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; width: 100%; margin-left: 0; box-sizing: border-box; }
   .ins-tabs::-webkit-scrollbar { display: none; }
+  /* 2.20.0: the side with more tabs fades, so none is hidden without a cue (tabInView sets data-fade) */
+  .ins-tabs[data-fade="r"] { -webkit-mask-image: linear-gradient(90deg, black calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, black calc(100% - 28px), transparent); }
+  .ins-tabs[data-fade="l"] { -webkit-mask-image: linear-gradient(90deg, transparent, black 28px); mask-image: linear-gradient(90deg, transparent, black 28px); }
+  .ins-tabs[data-fade="lr"] { -webkit-mask-image: linear-gradient(90deg, transparent, black 28px, black calc(100% - 28px), transparent);
+    mask-image: linear-gradient(90deg, transparent, black 28px, black calc(100% - 28px), transparent); }
   .ins-tab { flex: 0 0 auto; padding: 6px 10px; white-space: nowrap; }
-  .ins-calin { min-width: 600px; } .ins-scroll > .ins-hm { min-width: 520px; } .ins-gw { min-width: 520px; } }
+  .ins-calin { min-width: 600px; } .ins-scroll > .ins-hm { min-width: 520px; } .ins-gw { min-width: 520px; }
+  /* 2.22.0 (review 2026-12-22, N2): .ins-scroll's own rule above hides what is wider: half the year and the hours
+     after noon could not be reached on a phone */
+  .ins-scroll { overflow-x: auto; }
+  .ins-tiles { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+  .ins-chart.many .ins-xl span { overflow: visible; display: flex; justify-content: center; }
+  .ins-chart.many .ins-xl span:not(.k) { visibility: hidden; } }
 /* 2.8: Library to-do, the toolkits' hub at the top of Actions */
 /* 2.16.1 (design audit): the flat accent, 6.1:1 under dark text; the gradient's 600 bottom was 4.2 */
 .ins-pri { background: var(--sx-gr); color: var(--sx-on); font-weight: 600; border-top-color: var(--sx-gr-tx); }
@@ -4497,7 +5225,7 @@
 .ins-hub { margin-bottom: 14px; }
 .ins-hub0 { margin: -4px 0 12px; } .ins-hub0 .ins-note { margin-top: 0; }
 .ins-hubtop { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 8px 0 12px; }
-.ins-hubt { font-size: 17px; color: var(--tx1b); flex: 1 1 260px; }
+.ins-hubt { font-size: 18px; color: var(--tx1b); flex: 1 1 260px; }
 .ins-hubt b { font-size: 26px; color: var(--hi); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .ins-hubt b.one { color: var(--up); }
 .ins-hubt0 { color: var(--tx2); font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
@@ -4536,9 +5264,9 @@
 .ins-hkh { display: flex; align-items: baseline; gap: 10px; margin-bottom: 6px; }
 .ins-hkh b { color: var(--hi); font-size: 14px; font-weight: 600; }
 .ins-hkw { color: var(--tx2); font-size: 12px; flex: 1; min-width: 0; } .ins-hkw.busy { color: var(--sx-cy-tx); }
-.ins-hkbar { display: block; height: 6px; border-radius: 3px; background: var(--ui); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; margin: 0 0 8px; }
+.ins-hkbar { display: block; height: 6px; border-radius: 6px; background: var(--ui); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; margin: 0 0 8px; }
 .ins-hqr .ins-hkbar { margin: 0; }
-.ins-hkbar i { display: block; height: 100%; background: var(--cy); border-radius: 3px; box-shadow: inset 0 1px 0 rgba(255,255,255,.2); transition: width .3s; }
+.ins-hkbar i { display: block; height: 100%; background: var(--cy); border-radius: 6px; box-shadow: inset 0 1px 0 rgba(255,255,255,.2); transition: width .3s; }
 .ins-hki { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 0; }
 .ins-hki + .ins-hki, .ins-hkc + .ins-hki { border-top: 1px solid var(--ins-div1); }
 .ins-hkn { font-size: 18px; font-weight: 700; color: var(--c); display: flex; align-items: center; justify-content: flex-end; font-variant-numeric: tabular-nums; }
@@ -4570,11 +5298,11 @@
 .ins-hchip.on { color: var(--hi); background: var(--ui2); background: color-mix(in srgb, var(--c) 22%, var(--ui2));
   border-color: color-mix(in srgb, var(--c) 50%, transparent); box-shadow: inset 0 1px 0 rgba(255,255,255,.08); }
 .ins-hchip.on .ins-hbadge { opacity: 1; filter: none; }
-.ins-hchip:focus-visible, .ins-hlink:focus-visible { outline: 2px solid var(--c, var(--bl)); outline-offset: 2px; }
+.ins-hchip:focus-visible, .ins-hlink:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 2px; }
 .ins-hchk { display: inline-flex; font-style: normal; } .ins-hchk .ins-ic { width: 13px; height: 13px; }
 .ins-hchip.on .ins-hchk { color: var(--c); }
 .ins-hchip.busy { cursor: default; border-style: dashed; border-color: var(--ui3); }
-.ins-hchip em { font-style: normal; font-size: 11.5px; color: var(--sx-cy-tx); }
+.ins-hchip em { font-style: normal; font-size: 12px; color: var(--sx-cy-tx); }
 .ins-hchip:disabled:not(.busy) { opacity: .6; cursor: default; }
 .ins-hpq { display: inline-flex; gap: 4px; margin-left: 4px; }
 .ins-hlink { background: none; border: 0; color: var(--sx-bl-tx); font-size: 12px; padding: 8px 6px; cursor: pointer; border-radius: 6px; }
@@ -4639,7 +5367,7 @@
     picture: "张图片", file: "个文件", group: "组", network: "个网络", performer: "位演员", tag: "个标签",
     site: "个站点", copy: "份副本", copies: "份副本", "small group": "个小分组", "quick win": "项快速修复",
     kind: "类问题", "independent studio": "个独立工作室", country: "个国家", countries: "个国家",
-    thing: "处", movie: "部影片", appearance: "次出镜", "more studio": "个工作室", lockdown: "次对局",
+    thing: "处", movie: "部影片", appearance: "次出镜", "more studio": "个工作室", lockdown: "次对局", view: "次查看", fight: "场对决",
   };
   const plural = (n, w, ws = `${w}s`) => (isZh()
     ? `${fmtN(n)} ${UNIT_ZH[w] || UNIT_ZH[ws] || w}`
@@ -4700,8 +5428,10 @@
       return `<div class="ins-bar${b.value ? "" : " zero"}${b.hi ? " hi" : ""}${b.click && !b.future ? " click" : ""}${b.future ? " future" : ""}" ${id >= 0 && !b.future ? `data-bar="${id}"` : ""}
         data-tip="${esc(b.tip || `${b.label}: ${fmt(b.value)}`)}"><em>${b.value || o.zeros ? esc(fmt(b.value)) : ""}</em><i style="height:${px}px${b.color ? `;background:${b.color}` : ""}"></i></div>`;
     }).join("");
-    const labels = bars.map((b) => `<span${b.future ? ' style="opacity:.4"' : ""}>${esc(b.label)}</span>`).join("");
-    return `<div class="ins-well ins-chart${dense ? " dense" : ""}" ${o.c ? `style="--c:var(--${o.c})"` : ""}><div class="ins-bars" style="height:${h + (dense ? 34 : 18)}px">${cols}</div><div class="ins-xl">${labels}</div></div>`;
+    // 2.22.0 (N2): on a phone a month's day numbers were cut to one digit; there every fifth is shown (`k`)
+    const many = bars.length > 16 && !dense;
+    const labels = bars.map((b, i) => `<span${many && (i === 0 || (i + 1) % 5 === 0) ? ' class="k"' : ""}${b.future ? ' style="opacity:.4"' : ""}>${esc(b.label)}</span>`).join("");
+    return `<div class="ins-well ins-chart${dense ? " dense" : many ? " many" : ""}" ${o.c ? `style="--c:var(--${o.c})"` : ""}><div class="ins-bars" style="height:${h + (dense ? 40 : 18)}px">${cols}</div><div class="ins-xl">${labels}</div></div>`;
   }
 
   // Horizontal rows: [icon] label | bar | value. rows: {label or
@@ -4743,7 +5473,7 @@
   // (PREF_MEM, over what the browser has), the browser's storage as before, and the ones worth keeping
   // (PREF_SERVER) also in Insights' own data (`prefs`, Suite Data's store or the plugin config),
   // read back on load (prefsFromServer) where the browser kept nothing.
-  const PREF_SERVER = ["small", "wgender", "dim", "gender", "mrank", "pairs"];
+  const PREF_SERVER = ["small", "wgender", "dim", "gender", "mrank", "pairs", "wsrc"];
   const PREF_MEM = {};
   const prefsLocal = () => { try { const v = JSON.parse(localStorage.getItem(PREF_KEY) || "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch (_) { return {}; } };
   const prefs = () => ({ ...prefsLocal(), ...PREF_MEM });
@@ -4773,7 +5503,7 @@
     const local = prefsLocal(), merged = prefsMerge({ ...local, ...PREF_MEM }, sv);
     for (const k of PREF_SERVER) if (!(k in local) && !(k in PREF_MEM) && k in merged) PREF_MEM[k] = merged[k];
     const p = prefs();
-    app.you.small = !!p.small; app.you.wgender = p.wgender || "ALL"; app.you.dim = p.dim || app.you.dim;
+    app.you.small = !!p.small; app.you.wgender = p.wgender || "ALL"; app.you.dim = p.dim || app.you.dim; app.you.wsrc = p.wsrc === "images" ? "images" : "scenes";
     app.col.gender = p.gender || app.col.gender; app.mv.rank = p.mrank || app.mv.rank; app.col.pairs = p.pairs === "mf" ? "mf" : app.col.pairs;
   }
 
@@ -4806,12 +5536,14 @@
     set: cachedSettings(),
     root: null, data: null, model: null, watch: {}, watchScenes: {}, config: {}, loading: false, error: "", progress: "",
     syncing: "", syncNote: "", lockdown: null, slideshow: null, ostats: null, tab: firstTab,
+    // 2.21.0: pictures: Insights' own record (`pics`), and the images in it read from Stash
+    pics: {}, pimg: { meta: new Map(), gone: new Set(), oImages: null, oAt: 0, busy: false, err: "", rows: null, rowsFor: null, rowsMeta: -1, metaVer: 0, traits: new Map() },
     // the Movies tab: its last read (cached like the library), and choices
     mv: { data: null, busy: false, err: "", sig: "", rank: prefs().mrank || "plays", more: false, gapsAll: false },
     you: { metric: "o", kind: "month", offset: 0, day: null, top: "byO", mode: "byO", dim: prefs().dim || "country",
-           wmetric: "o", sort: "auto", small: !!prefs().small, wgender: prefs().wgender || "ALL", pmore: false },
+           wmetric: "o", wsrc: prefs().wsrc === "images" ? "images" : "scenes", sort: "auto", small: !!prefs().small, wgender: prefs().wgender || "ALL", pmore: false, dmore: false },
     lib: { timeline: "released", year: null },
-    files: { space: "studio", spaceAll: false },
+    files: { space: "studio", spaceN: 15 },
     acts: freshActs(),
     // Library to-do (2.8): the toolkits' cards, by id, and a running "Scan all"
     hub: { at: 0, loading: false, cards: new Map(), present: null, queue: null, armed: "" },
@@ -4829,7 +5561,7 @@
 
   // `set.hideO`: the You tab's activity (`act`) is plays instead of O's,
   // and the Lockdown layer is left out (its runs are built around O's).
-  function buildModel(data, watch, lockdown, set = {}, watchScenes = {}) {
+  function buildModel(data, watch, lockdown, set = {}, watchScenes = {}, picOs = []) {
     const now = Date.now();
     const scenes = data.scenes;
     const perfById = new Map(data.performers.map((p) => [p.id, p]));
@@ -4841,10 +5573,13 @@
     for (const p of data.performers) for (const [id, name] of p.tags) ptagIds.set(name, id);
     const memo = new Map();
     return {
-      now, scenes, perfById, performers: data.performers, studios: data.studios || [], stats: data.stats || {},
+      now, scenes, perfById, performers: data.performers, studios: data.studios || [], stats: data.stats || {}, gone: data.gone || [],   // (2.20.1)
       counts: { ...(data.counts || {}), "t.once": tagCounts(scenes).filter((t) => t.n === 1).length },
       events, undated, byDay, tagIds, ptagIds, st, record, noO: !!set.hideO,
+      // 2.22.0 (N6): the day, the streak and the calendar count O's on pictures too (`picDays`: how many a day)
+      picOs: set.hideO ? [] : picOs, picDays: set.hideO ? new Map() : countByDay(picOs),
       act: set.hideO ? activity(collectPlays(scenes), now)
+        : picOs.length ? activity({ events: events.concat(picOs).sort((a, b) => a.t - b.t), undated }, now)
         : { events, undated, byDay, st, record, cal: calendar(byDay, now), wh: weekdayHour(events) },
       people: performerTable(scenes, perfById, now), top: topScenes(scenes, now), lib: library(scenes),
       ratings: ratingBands(scenes), backlog: backlog(scenes, now, set.hideO), traits: new Map(),
@@ -4855,9 +5590,10 @@
   }
 
   const ALL_DIMS = PERFORMER_TRAITS.concat(SCENE_TRAITS);
+  const traitKey = (dimId, g) => `${dimId}|${g === null ? "*" : g}`;
   function traits(dimId) {
     const m = app.model, g = worksGender(m);
-    const key = `${dimId}|${g === null ? "*" : g}`;
+    const key = traitKey(dimId, g);
     if (!m.traits.has(key)) m.traits.set(key, traitRows(m.scenes, m.perfById, ALL_DIMS.find((d) => d.id === dimId), { gender: g }));
     return m.traits.get(key);
   }
@@ -4909,6 +5645,26 @@
       default: return null;
     }
   }
+  // 2.21.0: the same for pictures: the performer groups lead to the same
+  // performer lists, the picture ones to Stash's image list; age and career
+  // in the picture have no image filter, so they lead nowhere
+  function imageTraitLink(dimId, value) {
+    const I = (criteria) => listUrl("/images", criteria, app.set.hideO ? "date" : "o_counter");
+    const range = (txt) => (String(txt).match(/\d+/g) || []).map(Number);
+    const list = picRows();
+    switch (dimId) {
+      case "age": case "career": return null;
+      case "tags": { for (const r of list) { const t = r.tags.find((x) => x[1] === value); if (t) return I([{ type: "tags", modifier: "INCLUDES", value: items(t[0], value) }]); } return null; }
+      case "studio": { const r = list.find((x) => x.studio && x.studio.name === value); return r ? I([{ type: "studios", modifier: "INCLUDES", value: items(r.studio.id, value) }]) : null; }
+      case "cast": return I([value === "solo" ? { type: "performer_count", modifier: "EQUALS", value: { value: 1 } }
+                          : value === "two performers" ? { type: "performer_count", modifier: "EQUALS", value: { value: 2 } }
+                          : { type: "performer_count", modifier: "GREATER_THAN", value: { value: 2 } }]);
+      case "era": { const n = range(value); return I([n.length === 2 ? { type: "date", modifier: "BETWEEN", value: { value: `${n[0]}-01-01`, value2: `${n[1]}-12-31` } }
+                                                   : { type: "date", modifier: "LESS_THAN", value: { value: "2005-01-01" } }]); }
+      case "resolution": return null;
+      default: return traitLink(dimId, value);
+    }
+  }
   // Display-only Chinese for the built-in group values. The values themselves
   // stay English: they are what the Stash filters and ORDER are matched on.
   const TRAIT_VALUE_ZH = {
@@ -4940,7 +5696,11 @@
   function render() {
     const mark = app.root ? focusMark(app.root) : null;
     const y = window.scrollY, tab = app.root ? app.root.dataset.tab : "";
+    // 2.22.0 (N2): the year starts at today, its right end, where it is wider than the screen; a redraw keeps its place
+    const cal = app.root ? app.root.querySelector("[data-cal]") : null, calAt = cal ? cal.scrollLeft : null;
     renderAll();
+    const cal2 = app.root ? app.root.querySelector("[data-cal]") : null;
+    if (cal2) cal2.scrollLeft = calAt === null ? cal2.scrollWidth : calAt;
     focusBack(app.root, mark);
     // 2.17.0 (user: removing duplicates "keeps making the page stick up"):
     // a redraw of the same tab leaves the page where it was
@@ -4996,7 +5756,8 @@
     root.innerHTML = `
       <div class="ins-head"><span class="ins-title" role="heading" aria-level="2">${ic("spark")}Insights</span>
         <div class="ins-meta"><span class="ins-upd${app.syncing ? " busy" : ""}">${esc(metaText())}</span>
-          ${dataButton()}<button class="ins-btn" data-act="refresh" data-tip="${tc("重新读取媒体库", "Read the library again")}">${ic("refresh")} ${tc("重新读取", "Read again")}</button></div>
+          ${dataButton()}<button class="ins-btn" data-act="refresh" data-tip="${tc("读取自上次以来变化的内容", "Reads what changed since the last read")}">${ic("refresh")} ${tc("重新读取", "Read again")}</button>${app.data
+            ? `<button class="ins-chip" data-act="refreshall" data-tip="${tc("较慢：重新读取所有场景、演员和工作室。用于发现快速读取看不到的新 phash 和磁盘上改过的文件", "Slower: every scene, performer and studio again. For new phashes and files changed on disk, which the quick check cannot see")}">${tc("全部重新读取", "Read everything again")}</button>` : ""}</div>
         <div class="ins-tabs" role="tablist" aria-label="Insights">${tabsShown().map((t) => `<button class="ins-tab${tab === t[0] ? " on" : ""}" role="tab" aria-selected="${tab === t[0] ? "true" : "false"}" style="--tc:var(--${t[3]})" data-tab="${t[0]}">${ic(t[2])}${tabLabel(t)}</button>`).join("")}</div></div>
       <div class="ins-body"></div>
       <div class="ins-foot">${tc("每根条形、每一行和每个磁贴都会在 Stash 中打开对应的列表。全部在你的浏览器中算出来；数据不会外传。", "Every bar, row and tile opens the matching list in Stash. Worked out in your browser; nothing leaves it.")}</div>`;
@@ -5027,7 +5788,7 @@
     el.classList.toggle("busy", !!app.syncing);
   }
 
-  const chipFor = (grp, key, v, label, c) => `<button class="ins-chip${app[grp][key] === v ? " on" : ""}" ${c ? `style="--c:var(--${c})"` : ""} data-set="${grp}.${key}=${v}">${label}</button>`;
+  const chipFor = (grp, key, v, label, c) => `<button class="ins-chip${app[grp][key] === v ? " on" : ""}" aria-pressed="${app[grp][key] === v}" ${c ? `style="--c:var(--${c})"` : ""} data-set="${grp}.${key}=${v}">${label}</button>`;
   const go = (url, label = "Open") => `<span class="ins-go" data-go="${esc(url)}">${esc(label)}${ic("arrow")}</span>`;
 
   function importBanner() {
@@ -5108,15 +5869,17 @@
     // 2.15.3 (audit 2026-11-10): about 365 unnamed tab stops. Now one: the
     // day shown below (or today), the arrow keys move along the weeks (calKey),
     // and each day is named ("3 Nov: 4 plays").
+    const nOf = (c) => W.n(c.value) + (m.picDays.get(c.key) ? tc(`（图片 ${fmtN(m.picDays.get(c.key))} 次）`, ` (${fmtN(m.picDays.get(c.key))} on pictures)`) : "");
     const pick = cal.cells.some((c) => !c.future && c.key === app.you.day) ? app.you.day : today;
     const cells = cal.cells.map((c) => c.future ? `<i class="f" aria-hidden="true"></i>`
       : `<i class="${c.key === today ? "today" : ""}" style="background:${heat(c.value, cal.max, RAMP[W.ramp])}" data-day="${c.key}" role="button" tabindex="${c.key === pick ? "0" : "-1"}"
-          aria-label="${esc(fmtDate(c.from, { day: "numeric", month: "short" }))}: ${esc(W.n(c.value))}" data-tip="${esc(fmtDate(c.from, { weekday: "short", month: "short", day: "numeric", year: "numeric" }))}: ${W.n(c.value)}"></i>`).join("");
+          aria-label="${esc(fmtDate(c.from, { day: "numeric", month: "short" }))}: ${esc(nOf(c))}" data-tip="${esc(fmtDate(c.from, { weekday: "short", month: "short", day: "numeric", year: "numeric" }))}: ${nOf(c)}"></i>`).join("");
     const total = cal.cells.reduce((a, c) => a + c.value, 0);
+    const pics = cal.cells.reduce((a, c) => a + (m.picDays.get(c.key) || 0), 0);
     const legend = RAMP[W.ramp].map((col) => `<i style="background:${col}"></i>`).join("");
-    return `<div class="ins-scroll"><div class="ins-calin"><div class="ins-calm" style="grid-template-columns:repeat(${weeks},1fr)" aria-hidden="true">${months}</div>
+    return `<div class="ins-scroll" data-cal><div class="ins-calin"><div class="ins-calm" style="grid-template-columns:repeat(${weeks},1fr)" aria-hidden="true">${months}</div>
       <div class="ins-cal" role="group" aria-label="${esc(tc(`一年的 ${W.many}，一天一格；方向键移动，Enter 打开当天`, `A year of ${W.many}, one square a day; arrow keys move, Enter opens the day`))}" style="grid-template-columns:repeat(${weeks},1fr)">${cells}</div></div></div>
-      <div class="ins-legend" style="margin-top:10px"><span style="margin-right:auto">${tc(`${W.n(total)}，最近 12 个月${m.act.undated ? ` · 另有 ${fmtN(m.act.undated)} 次没有日期` : ""}`, `${W.n(total)} in the last 12 months${m.act.undated ? ` · ${fmtN(m.act.undated)} more without a date` : ""}`)}</span>
+      <div class="ins-legend" style="margin-top:10px"><span style="margin-right:auto">${tc(`${W.n(total)}，最近 12 个月${pics ? `，图片占 ${fmtN(pics)} 次` : ""}${m.act.undated ? ` · 另有 ${fmtN(m.act.undated)} 次没有日期` : ""}`, `${W.n(total)} in the last 12 months${pics ? `, ${fmtN(pics)} on pictures` : ""}${m.act.undated ? ` · ${fmtN(m.act.undated)} more without a date` : ""}`)}</span>
         ${tc(`少 ${legend} 多`, `less ${legend} more`)}</div>`;
   }
 
@@ -5153,9 +5916,28 @@
   // 2.16.1 (design audit): through rankTraits, so a pull needs enough O's (or plays) to tell, the same
   // small-group size as the list below it, and the list's strength (log lift; `(lift - 1) x sqrt` put a
   // few scenes at 12x over hundreds at 1.7x, the 2.0 note's very case)
+  // 2.22.0 (review 2026-12-22, N9): every trait over every scene in one go
+  // held the page (0.8 s on a PC at 25,000 scenes). Now one trait at a time
+  // with the page free in between; until then the last ones stay, or null.
+  let pullsJob = null, pullsLast = { key: "", list: null };
   function strongestPulls(metric) {
     const dims = PERFORMER_TRAITS.concat(SCENE_TRAITS.filter((x) => x.id === "tags" || x.id === "studio"));
-    return pullsOf(dims.map((d) => ({ d, T: traits(d.id) })), metric);
+    const m = app.model, g = worksGender(m), key = `${metric}|${g === null ? "*" : g}`;
+    const todo = dims.filter((d) => !m.traits.has(traitKey(d.id, g)));
+    if (!todo.length) { pullsLast = { key, list: pullsOf(dims.map((d) => ({ d, T: traits(d.id) })), metric) }; return pullsLast.list; }
+    if (!pullsJob || pullsJob.m !== m || pullsJob.g !== g) {
+      const job = pullsJob = { m, g };
+      const step = () => {
+        if (pullsJob !== job) return;
+        if (app.model !== m || worksGender(m) !== g) { pullsJob = null; return; }
+        const d = todo.shift();
+        if (d) { traits(d.id); setTimeout(step, 0); return; }
+        pullsJob = null;
+        if (onStats() && shownTab() === "you") render();
+      };
+      setTimeout(step, 0);
+    }
+    return pullsLast.key === key ? pullsLast.list : null;
   }
   function pullsOf(list, metric) {
     const out = [];
@@ -5197,10 +5979,11 @@
     const ev = dayEvents(m.scenes, day, noO);
     // 2.16.0: one row per scene with its time watched that day (the tracker's, as the total above it)
     const drows = dayRows(ev, m.watchScenes[day], m.get("sceneById", () => new Map(m.scenes.map((s) => [s.id, s]))));
-    const dayN = noO ? ev.length : ev.filter((e) => e.o).length, dayScenes = drows.length;
+    const dayPics = m.picOs.filter((e) => dayKey(e.t) === day);
+    const dayN = noO ? ev.length : ev.filter((e) => e.o).length + dayPics.length, dayScenes = drows.length;
     const isToday = day === dayKey(m.now);
 
-    // Lockdown: performers by time watched in their runs (from Lockdown 2.1), then time locked
+    // Lockdown: performers by time watched in their runs (older ones did not record it), then time locked
     const ldPeople = L ? [...L.perf.entries()].map(([id, x]) => ({ ...(m.people.byId.get(id) || { id, o: 0, scenes: 0, plays: 0, watch: 0 }),
       p: m.perfById.get(id) || null, ld: x })).sort((a, b) => b.ld.watched - a.ld.watched || b.ld.ms - a.ld.ms) : [];
     const pmode = choice("mode", y.mode === "lockdown" && !ldPeople.length ? "byO" : y.mode, noO);
@@ -5216,7 +5999,7 @@
     const blColor = { unwatched: "bl", unrated: "ye", started: "cy", teasers: "or", loved: "ma", unorganized: "tx2" };
     // only the choices that can be in effect; Lockdown only with its runs
     const chips = (key, c) => choices(key, noO).filter(([v]) => v !== "lockdown" || ldPeople.length)
-      .map(([v, label]) => `<button class="ins-chip${(key === "mode" ? pmode : key === "top" ? ptop : metric) === v ? " on" : ""}" style="--c:var(--${v === "watch" && key === "metric" ? "cy" : c})" data-set="you.${key}=${v}">${label}</button>`).join("");
+      .map(([v, label]) => `<button class="ins-chip${(key === "mode" ? pmode : key === "top" ? ptop : metric) === v ? " on" : ""}" aria-pressed="${(key === "mode" ? pmode : key === "top" ? ptop : metric) === v}" style="--c:var(--${v === "watch" && key === "metric" ? "cy" : c})" data-set="you.${key}=${v}">${label}</button>`).join("");
     const perfSub = (r) => (noO ? plural(r.scenes, "scene") : `${os(r.o)} · ${plural(r.scenes, "scene")}`);
 
     el.innerHTML = importBanner() + `
@@ -5252,29 +6035,34 @@
           `<div class="ins-stats"><span><b style="color:var(--${W.c})">${dayN}</b>${W.unit}</span><span><b style="color:var(--cy)">${fmtDur(m.watch[day] || 0)}</b>${tc("观看", "watched")}</span><span><b>${dayScenes}</b>${tc(" 个场景", "scenes")}</span></div>
           <div class="ins-day"><div class="axis"></div>${ev.map((e) => {
             const d = new Date(e.t), x = ((d.getHours() * 60 + d.getMinutes()) / 1440) * 100;
-            return `<span class="dot ${e.o ? "o" : "p"}" style="left:${x.toFixed(2)}%" data-go="/scenes/${esc(e.scene.id)}" data-tip="${esc(fmtTime(e.t))} · ${esc(e.scene.title)}${e.o ? " · O" : tc(" · 已播放", " · played")}"></span>`; }).join("")}</div>
+            return `<span class="dot ${e.o ? "o" : "p"}" style="left:${x.toFixed(2)}%" data-go="/scenes/${esc(e.scene.id)}" data-tip="${esc(fmtTime(e.t))} · ${esc(e.scene.title)}${e.o ? " · O" : tc(" · 已播放", " · played")}"></span>`; }).join("")}${dayPics.map((e) => {
+            const d = new Date(e.t), x = ((d.getHours() * 60 + d.getMinutes()) / 1440) * 100;
+            return `<span class="dot o" style="left:${x.toFixed(2)}%" data-go="/images/${esc(e.image)}" data-tip="${esc(fmtTime(e.t))} · ${tc("图片上的 O", "O on a picture")}"></span>`; }).join("")}</div>
           <div class="ins-hours"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div>
           ${ldDay.map((e) => `<div class="ins-li click" data-go="/lockdown"><span class="ins-sq" style="--c:var(--re);width:28px;height:28px">${ic("lock")}</span>
-            <div style="min-width:0"><div class="n">Lockdown · ${esc(e.name || "?")}</div><div class="sub">${tc(`${esc(fmtTime(e.at))} 至 ${esc(fmtTime(e.at + (e.ms || 0)))} · ${e.result === "done" ? "成功脱出" : "放弃"}${typeof e.heat === "number" ? ` · 热度 ${Math.round(e.heat * 10) / 10}` : ""}${ldHasWatch(e) && e.watchedMs ? ` · 观看 ${fmtDur(e.watchedMs / 1000)}` : ""}`, `${esc(fmtTime(e.at))} to ${esc(fmtTime(e.at + (e.ms || 0)))} · ${e.result === "done" ? "got out" : "gave up"}${typeof e.heat === "number" ? ` · heat ${Math.round(e.heat * 10) / 10}` : ""}${ldHasWatch(e) && e.watchedMs ? ` · watched ${fmtDur(e.watchedMs / 1000)}` : ""}`)}</div></div></div>`).join("")}
-          <div style="margin-top:8px">${drows.length ? drows.slice(0, 10).map((r) => `<div class="ins-li click" data-go="/scenes/${esc(r.scene.id)}">${thumb(r.scene)}
+            <div style="min-width:0"><div class="n">${e.fight ? tc("对决", "Fight") : "Lockdown"} · ${esc(e.name || "?")}</div><div class="sub">${tc(`${esc(fmtTime(e.at))} 至 ${esc(fmtTime(e.at + (e.ms || 0)))} · ${e.fight ? (e.result === "done" && e.fight.won ? "获胜" : e.fight.ko ? "被击倒" : "落败") + (typeof e.fight.fv === "number" ? ` · 专注 ${Math.round(e.fight.fv)}` : "") : e.result === "done" ? "成功脱出" : "放弃"}${typeof e.heat === "number" ? ` · 热度 ${Math.round(e.heat * 10) / 10}` : ""}${ldHasWatch(e) && e.watchedMs ? ` · 观看 ${fmtDur(e.watchedMs / 1000)}` : ""}`, `${esc(fmtTime(e.at))} to ${esc(fmtTime(e.at + (e.ms || 0)))} · ${e.fight ? (e.result === "done" && e.fight.won ? "won" : e.fight.ko ? "knocked out" : "lost") + (typeof e.fight.fv === "number" ? ` · Focus ${Math.round(e.fight.fv)}` : "") : e.result === "done" ? "got out" : "gave up"}${typeof e.heat === "number" ? ` · heat ${Math.round(e.heat * 10) / 10}` : ""}${ldHasWatch(e) && e.watchedMs ? ` · watched ${fmtDur(e.watchedMs / 1000)}` : ""}`)}</div></div></div>`).join("")}
+          ${dayPics.map((e) => `<div class="ins-li click" data-go="/images/${esc(e.image)}"><span class="ins-sq" style="--c:var(--o);width:28px;height:28px">${ic("image")}</span>
+            <div style="min-width:0"><div class="n">${tc("图片上的 O", "O on a picture")}</div><div class="sub">${esc(fmtTime(e.t))}</div></div><div class="v"><span style="color:var(--otx)">${ic("drop")}</span></div></div>`).join("")}
+          <div ${y.dmore && drows.length > 10 ? 'class="ins-scroll" style="max-height:520px;margin-top:8px"' : 'style="margin-top:8px"'}>${drows.length ? drows.slice(0, y.dmore ? drows.length : 10).map((r) => `<div class="ins-li click" data-go="/scenes/${esc(r.scene.id)}">${thumb(r.scene)}
             <div style="min-width:0"><div class="n">${esc(r.scene.title)}</div><div class="sub">${[r.t !== null ? esc(fmtTime(r.t)) : "", r.o > 1 ? os(r.o) : "",
               r.secs ? tc(`观看 ${fmtWatched(r.secs)}`, `${fmtWatched(r.secs)} watched`) : r.o ? "" : tc("已播放", "played")].filter(Boolean).join(" · ")}</div></div>
             <div class="v">${r.o ? `<span style="color:var(--otx)">${ic("drop")}</span>` : `<span style="color:var(--cy)">${ic("play")}</span>`}</div></div>`).join("") +
-            (drows.length > 10 ? `<div class="ins-note">${tc(`另有 ${fmtN(drows.length - 10)} 个场景`, `and ${plural(drows.length - 10, "more scene")}`)}</div>` : "") : `<div class="ins-empty">${tc("这一天没有任何记录。", "Nothing recorded on this day.")}</div>`}</div>`)}
+            // 2.20.1 (forum, Insights #37: "It says 'and x more scenes' but isn't clickable"): a button that lists them all
+            (drows.length > 10 ? `<div class="ins-note"><button class="ins-chip" data-set="you.dmore=${y.dmore ? "false" : "true"}">${y.dmore ? tc("收起", "show fewer") : tc(`再显示 ${plural(drows.length - 10, "scene")}`, `show ${plural(drows.length - 10, "more scene")}`)}</button></div>` : "") : dayPics.length ? "" : `<div class="ins-empty">${tc("这一天没有任何记录。", "Nothing recorded on this day.")}</div>`}</div>`)}
         ${card({ title: tc("节奏", "Rhythm"), icon: "flame", c: "ye" },
           statRow("flame", "or", tc("当前连续", "Current streak"), plural(st.current, "day"), st.atRisk ? `${tc(`今天再来${W.one}就能续上`, `${W.one} today keeps it going`)}` : st.current ? tc("仍在继续", "still going") : st.daysSinceLast !== null ? tc(`距上次 ${W.word} 已经 ${plural(st.daysSinceLast, "day")}`, `${plural(st.daysSinceLast, "day")} since the last ${W.word}`) : "") +
           statRow("trophy", "ye", tc("最长连续", "Best streak"), plural(st.best.len, "day"), st.best.len ? tc(`${fmtDate(st.best.from)} 至 ${fmtDate(st.best.to)}`, `${fmtDate(st.best.from)} to ${fmtDate(st.best.to)}`) : "") +
           statRow("calendar", "bl", tc("最长间隔", "Longest break"), plural(st.longestBreak, "day"), tc(`两次有 ${W.word} 的日子之间`, `between two days with ${W.one}`)) +
           statRow("clock", "cy", tc("通常间隔", "Usually"), st.avgGapDays ? tc(`每 ${st.avgGapDays.toFixed(1)} 天一次`, `every ${st.avgGapDays.toFixed(1)} days`) : "–", tc(`平均来看，从一个有 ${W.word} 的日子到下一个`, `on average, from one ${W.word} day to the next`)) +
           statRow(W.icon, W.c, tc("记录日", "Record day"), A.record ? W.n(A.record.n) : "–", A.record ? fmtDate(parseDay(A.record.day)) : "") +
-          statRow(W.icon, "pu", tc("累计", "All time"), W.n(A.events.length + A.undated), tc(`${fmtN(noO ? m.lib.totals.played : m.lib.totals.withO)} 个场景有`, `${fmtN(noO ? m.lib.totals.played : m.lib.totals.withO)} scenes have one`)))}
+          statRow(W.icon, "pu", tc("累计", "All time"), W.n(A.events.length + A.undated), tc(`${fmtN(noO ? m.lib.totals.played : m.lib.totals.withO)} 个场景有${m.picOs.length ? `，图片占 ${fmtN(m.picOs.length)} 次` : ""}`, `${fmtN(noO ? m.lib.totals.played : m.lib.totals.withO)} scenes have one${m.picOs.length ? `, ${fmtN(m.picOs.length)} on pictures` : ""}`)))}
       </div>
       ${lockdownCard(m)}
       ${picturesCard(m)}
       ${worksCard(m, y)}
       <div class="ins-grid">
         ${card({ title: tc("你的演员", "Your performers"), icon: "users", c: "ma", right: chips("mode", "ma"),
-          sub: pmode === "lockdown" ? tc("每个演员在 Lockdown 对局中被观看的时长（Lockdown 2.1 起），再按锁定时间排。", "Time watched during Lockdown runs on each performer (from Lockdown 2.1), then time locked.") : pmode === "byWatch" ? tc("在 Stash 中的播放时长，全部场景。", "Time played in Stash, all scenes.") : pmode === "byPlays" ? tc("在 Stash 中的播放次数，全部场景。", "Plays in Stash, all scenes.") : "" },
+          sub: pmode === "lockdown" ? tc("每个演员在 Lockdown 对局中被观看的时长（较早的对局没有记录），再按锁定时间排。", "Time watched during Lockdown runs on each performer (older runs did not record it), then time locked.") : pmode === "byWatch" ? tc("在 Stash 中的播放时长，全部场景。", "Time played in Stash, all scenes.") : pmode === "byPlays" ? tc("在 Stash 中的播放次数，全部场景。", "Plays in Stash, all scenes.") : "" },
           (plist.length ? plist.map((r) => pmode === "byRate" ? perfRow(r, r.perScene, r.perScene.toFixed(2), tc(`${os(r.o)}，共 ${plural(r.scenes, "scene")}${ldMark(r)}`, `${os(r.o)} in ${plural(r.scenes, "scene")}${ldMark(r)}`), pmax)
             : pmode === "byWatch" ? perfRow(r, r.watch, fmtDur(r.watch), `${perfSub(r)}${ldMark(r)}`, pmax)
             : pmode === "byPlays" ? perfRow(r, r.plays, `${fmtN(r.plays)}×`, tc(`${perfSub(r)} · 观看 ${fmtDur(r.watch)}${ldMark(r)}`, `${perfSub(r)} · watched ${fmtDur(r.watch)}${ldMark(r)}`), pmax)
@@ -5299,7 +6087,7 @@
   }
 
   // Lockdown's runs (2.3), only when that plugin has any. Watched time comes
-  // from Lockdown 2.1 on (2.0 Edge runs too), so its share is of the time
+  // from the first Lockdown's 2.1 on (2.0 Edge runs too), so its share is of the time
   // locked in those runs only.
   function lockdownCard(m) {
     const L = m.lockdown;
@@ -5311,16 +6099,19 @@
                tip: tc(`${fmtDate(from, { month: "short", day: "numeric" })} 那一周：${fmtN(b.done)} 次脱出，${fmtN(b.gaveUp)} 次放弃`, `Week of ${fmtDate(from, { month: "short", day: "numeric" })}: ${fmtN(b.done)} got out, ${fmtN(b.gaveUp)} gave up`) };
     });
     const where = (t) => (t.id ? `/${t.kind === "studio" ? "studios" : t.kind === "tag" ? "tags" : "performers"}/${t.id}` : null);
-    const way = (e) => ({ finish: tc("完成", "Finish"), timer: tc("计时", "Timer"), edge: tc("边缘", "Edge") }[e.goal && e.goal.type] || tc("对局", "Run"));
-    const b = L.best;
+    const F = L.fights, bests = LD_KINDS.filter((k) => L.bestBy[k]);
+    const kindZh = { fight: "对决", edge: "边缘", timer: "计时", finish: "完成", run: "对局" };
     return card({ title: "Lockdown", icon: "lock", c: "re", right: go("/lockdown", tc("打开 Lockdown", "Open Lockdown")),
-        sub: tc("你在 Lockdown 插件里的对局。观看时长从 Lockdown 2.1 起开始统计。", "Your runs in the Lockdown plugin. Time watched is counted from Lockdown 2.1 on.") },
+        sub: tc("你在 Lockdown 插件里的对局与对决。较早的对局没有记录观看时长。", "Your runs and fights in the Lockdown plugin. Older runs did not record time watched.") },
       `<div class="ins-tiles" style="margin:0 0 12px">
         ${tile("lock", "re", tc("对局", "Runs"), fmtN(L.runs), tc(`${fmtN(L.done)} 次脱出 · ${fmtN(L.gaveUp)} 次放弃`, `${fmtN(L.done)} got out · ${fmtN(L.gaveUp)} gave up`))}
         ${tile("play", "bl", tc("对局中观看", "Watched in runs"), L.watchedMs ? fmtDur(L.watchedMs / 1000) : "–",
-               L.watchedMs ? tc(`${pct(L.watchedMs / Math.max(1, L.watchLockedMs))} 占锁定的 ${fmtDur(L.watchLockedMs / 1000)}`, `${pct(L.watchedMs / Math.max(1, L.watchLockedMs))} of ${fmtDur(L.watchLockedMs / 1000)} locked`) : tc("从 Lockdown 2.1 起统计", "counted from Lockdown 2.1 on"))}
+               L.watchedMs ? tc(`${pct(L.watchedMs / Math.max(1, L.watchLockedMs))} 占锁定的 ${fmtDur(L.watchLockedMs / 1000)}`, `${pct(L.watchedMs / Math.max(1, L.watchLockedMs))} of ${fmtDur(L.watchLockedMs / 1000)} locked`) : tc("较早的对局没有记录", "older runs did not record it"))}
         ${tile("flame", "or", tc("最高热度", "Highest heat"), L.bestHeat ? String(Math.round(L.bestHeat * 10) / 10) : "–", tc("脱出时", "got out of"))}
-        ${tile("trophy", "ye", tc("最高分", "Best score"), b ? fmtN(b.score) : "–", b ? `${way(b)} · ${fmtDate(b.at)}` : tc("从 2.1 的对局中脱出", "get out of a 2.1 run"))}
+        ${F.n ? tile("trophy", "ye", tc("对决获胜", "Fights won"), fmtN(F.won), tc(`${fmtN(F.lost)} 次落败${L.runs > L.kept ? `（仅统计最近 ${fmtN(L.kept)} 次对局）` : ""}`, `${fmtN(F.lost)} lost${L.runs > L.kept ? `, in the last ${fmtN(L.kept)} runs` : ""}`)) : ""}
+        ${F.fvN ? tile("pulse", "cy", tc("平均专注", "Average Focus"), fmtN(Math.round(F.fv)), tc(`共 ${fmtN(F.fvN)} 场对决`, `over ${plural(F.fvN, "fight")}`)) : ""}
+        ${bests.map((k) => tile("trophy", "ye", tc(`最佳${kindZh[k]}`, `Best ${k}`), fmtN(L.bestBy[k].score), `${esc(L.bestBy[k].name || "?")} · ${fmtDate(L.bestBy[k].at)}`)).join("")
+          || tile("trophy", "ye", tc("最高分", "Best score"), "–", tc("还没有", "none yet"))}
       </div>
       <div class="ins-grid" style="margin:0">
         <div><div class="ins-sub" style="margin:0 0 6px">${tc("最常锁定", "Locked to most")}</div>${rows(L.targets.slice(0, 6).map((t) => ({
@@ -5331,43 +6122,136 @@
       </div>`);
   }
 
-  // Pictures (2.7): time with pictures in the Slideshow plugin, only while
-  // it is installed. Read only, from Slideshow's own config.
-  function picturesCard(m) {
-    if (!app.set.slideshow) return "";
-    const P = m.get("pictures", () => picturesModel(app.slideshow || parseSlideshow(null), m.now, m.perfById));
-    if (!P) return "";
-    const head = { title: tc("图片", "Pictures"), icon: "image", c: "cy", sub: tc("在 Slideshow 插件里花在图片上的时间：图片在屏幕上停留 2 秒后算作已看。", "Time with pictures in the Slideshow plugin: a picture counts as seen after 2 seconds on screen.") };
-    const bad = P.bad ? `<div class="ins-note">${tc("Slideshow 存储的部分数字读不出来；能读出来的已经显示。", "Some of Slideshow's stored numbers could not be read; what could is shown.")}</div>` : "";
-    if (!P.secs && !P.seen) {
-      return card(head, `<div class="ins-empty">${tc(`<b style="color:var(--hi)">还没有看过图片</b><br>在演员、工作室、标签或图库页面上，或在图片 / 图库列表里点击「Play pictures」，你花的时间就会显示在这里。`, `<b style="color:var(--hi)">No pictures viewed yet</b><br>Press Play pictures on a performer's, studio's, tag's or gallery's page or in a list of images or galleries, and your time shows here.`)}</div>${bad}`);
+  // Pictures (2.7, the Slideshow plugin; 2.21.0 every viewer): shown while
+  // Slideshow is installed, Insights has heard of a picture, or the library
+  // has images. Slideshow's own record is read only, as before.
+  const picSourceName = (k) => (k === "stash" ? tc("Stash 图片查看器", "Stash's image viewer") : k === "other" ? tc("其他查看器", "Other viewers") : k === "slideshow" ? tc("Slideshow", "Slideshow") : k);
+  const picsHeard = () => Object.keys(picObj(app.pics.days)).length > 0 || Object.keys(picObj(app.pics.img)).length > 0;
+  function picturesShown(m) {
+    return !!app.set.slideshow || picsHeard() || +(m.stats && m.stats.image_count) > 0;
+  }
+
+  // ── The pictures joined to Stash (2.21.0) ─────────────────────────────────
+  // Read when the You tab draws and Insights has pictures: each image not
+  // read yet, IMAGE_BATCH to a request (a deleted one comes back null and is
+  // not asked again), and once per load the images with an O (an O given in
+  // Stash's viewer counts for a picture never timed). A failed read waits a
+  // minute before the next try, so a redraw never asks again at once.
+  async function picsEnsure() {
+    const P = app.pimg;
+    if (P.busy || Date.now() - (P.failAt || 0) < 60000) return;
+    const ids = Object.keys(picObj(app.pics.img)).filter((id) => !P.meta.has(id) && !P.gone.has(id));
+    const needO = !P.oAt && !app.set.hideO;
+    if (!ids.length && !needO) return;
+    P.busy = true; P.err = "";
+    try {
+      const fields = pick(await fieldsOf("Image"), IMAGE_WANT);
+      for (let i = 0; i < ids.length; i += IMAGE_BATCH) {
+        const part = ids.slice(i, i + IMAGE_BATCH);
+        const d = await gql(imageQuery(part, fields));
+        part.forEach((id, k) => { const x = d && d[`i${k}`]; if (x) P.meta.set(id, compactImage(x)); else P.gone.add(id); });
+      }
+      if (needO) {
+        const d = await gql(`query { findImages(image_filter: { o_counter: { value: 0, modifier: GREATER_THAN } }, filter: { per_page: -1 }) { images { ${fields} } } }`);
+        P.oImages = (d?.findImages?.images || []).map(compactImage);
+        P.oAt = Date.now();
+      }
+    } catch (e) {
+      P.err = e.message; P.failAt = Date.now();
+      log(`Pictures could not be read: ${e.message}`, "error");
+    } finally {
+      P.busy = false; P.metaVer += 1;
+      if (app.model && onStats()) render();
     }
-    const today = dayKey(m.now);
-    const bars = P.bars.map((b) => ({ label: String(new Date(b.from).getDate()), value: b.value, hi: b.key === today,
-      tip: tc(`${fmtDate(b.from, { weekday: "short", month: "short", day: "numeric" })}：${b.value ? fmtDur(b.value) : "无"}${b.n ? ` · 已看 ${plural(b.n, "picture")}` : ""}`, `${fmtDate(b.from, { weekday: "short", month: "short", day: "numeric" })}: ${b.value ? fmtDur(b.value) : "nothing"}${b.n ? ` · ${plural(b.n, "picture")} seen` : ""}`) }));
-    const list = P.top.slice(0, 8);
-    const people = list.map((r) => {
-      const p = r.p || { name: tc(`演员 ${r.id}`, `Performer ${r.id}`) };
-      // a performer with no images now (moved or untagged since) keeps the count seen
-      const n = r.total ? Math.min(r.n, r.total) : r.n;
-      const sub = r.total ? tc(`已看 ${fmtN(n)} / ${fmtN(r.total)}`, `${fmtN(n)} of ${fmtN(r.total)} seen`) : tc(`已看 ${plural(n, "picture")}`, `${plural(n, "picture")} seen`);
-      const f = r.total ? n / r.total : 0;
-      return `<div class="ins-li av click" data-go="/performers/${esc(r.id)}" data-tip="${esc(tc(`${p.name}\n在其图片上花了 ${fmtDur(r.s)}\n${sub}`, `${p.name}\n${fmtDur(r.s)} on their pictures\n${sub}`))}">
-        ${avatar(p)}<div style="min-width:0"><div class="n">${esc(p.name)}</div><div class="sub">${sub}</div>
-        <div class="ins-trk" style="height:5px;margin-top:4px;--c:var(--cy)"><i style="width:${r.total ? Math.max(2, Math.round(f * 100)) : 0}%"></i></div></div>
+  }
+  // Insights' pictures shaped as scenes, built again when either side changed
+  function picRows() {
+    const P = app.pimg;
+    if (P.rows && P.rowsFor === app.pics && P.rowsMeta === P.metaVer) return P.rows;
+    P.rows = imageRows(app.pics, P.meta, app.set.hideO ? [] : P.oImages || []);
+    P.rowsFor = app.pics; P.rowsMeta = P.metaVer; P.traits = new Map();
+    return P.rows;
+  }
+  const IMG_DIMS = PERFORMER_TRAITS.concat(IMAGE_TRAITS);
+  function imgTraits(dimId) {
+    const list = picRows(), g = worksGender(app.model), key = `${dimId}|${g === null ? "*" : g}`;
+    if (!app.pimg.traits.has(key)) app.pimg.traits.set(key, traitRows(list, app.model.perfById, IMG_DIMS.find((d) => d.id === dimId), { gender: g }));
+    return app.pimg.traits.get(key);
+  }
+
+  function picturesCard(m) {
+    if (!picturesShown(m)) return "";
+    const ss = app.set.slideshow ? app.slideshow || parseSlideshow(null) : null;
+    const M = picsModel(app.pics, ss, m.now);
+    const S = ss ? m.get("pictures", () => picturesModel(ss, m.now, m.perfById)) : null;
+    const head = { title: tc("图片", "Pictures"), icon: "image", c: "cy",
+      sub: tc(`在图片页面、Stash 图片查看器${app.set.slideshow ? "、Slideshow 插件" : ""}以及任何会上报给 Insights 的查看器里看图片的时间（标签页在前台时）。`, `Time with pictures on an image's page, in Stash's image viewer${app.set.slideshow ? ", in the Slideshow plugin" : ""} and in any viewer that reports to Insights, while the tab is in front.`) };
+    const bad = S && S.bad ? `<div class="ins-note">${tc("Slideshow 存储的部分数字读不出来；能读出来的已经显示。", "Some of Slideshow's stored numbers could not be read; what could is shown.")}</div>` : "";
+    // before the empty card too: pictures with an O alone bring the Pictures switch in What works for you
+    picsEnsure();
+    if (!M.any) {
+      return card(head, `<div class="ins-empty">${tc(`<b style="color:var(--hi)">还没有看过图片</b><br>打开一张图片或某个图库里的图片，你在上面花的时间就会显示在这里${app.set.slideshow ? "，Slideshow 的「Play pictures」也一样" : ""}。`, `<b style="color:var(--hi)">No pictures viewed yet</b><br>Open an image or a gallery's pictures and your time on them shows here${app.set.slideshow ? ", and so does Slideshow's Play pictures" : ""}.`)}</div>${bad}`);
+    }
+    const P = app.pimg, list = picRows(), today = dayKey(m.now);
+    const bars = M.bars.map((b) => ({ label: String(new Date(b.from).getDate()), value: b.value, hi: b.key === today,
+      tip: tc(`${fmtDate(b.from, { weekday: "short", month: "short", day: "numeric" })}：${b.value ? fmtDur(b.value) : "无"}${b.n ? ` · ${plural(b.n, "view")}` : ""}`, `${fmtDate(b.from, { weekday: "short", month: "short", day: "numeric" })}: ${b.value ? fmtDur(b.value) : "nothing"}${b.n ? ` · ${plural(b.n, "view")}` : ""}`) }));
+    const srcHtml = rows(M.src.map((x) => ({ label: picSourceName(x.source), value: x.s, text: fmtDur(x.s),
+      tip: tc(`${picSourceName(x.source)}：${fmtDur(x.s)}${x.n ? ` · ${plural(x.n, "view")}` : ""}`, `${picSourceName(x.source)}: ${fmtDur(x.s)}${x.n ? ` · ${plural(x.n, "view")}` : ""}`) })), { lw: "minmax(110px,180px)", vw: "64px" });
+    // performers: Slideshow's own list where it has one (its history goes back
+    // before 2.21.0), else from the pictures joined to Stash
+    let people = "";
+    if (S && S.top.length) {
+      people = S.top.slice(0, 8).map((r) => {
+        const p = r.p || { name: tc(`演员 ${r.id}`, `Performer ${r.id}`) };
+        // a performer with no images now (moved or untagged since) keeps the count seen
+        const n = r.total ? Math.min(r.n, r.total) : r.n;
+        const sub = r.total ? tc(`已看 ${fmtN(n)} / ${fmtN(r.total)}`, `${fmtN(n)} of ${fmtN(r.total)} seen`) : tc(`已看 ${plural(n, "picture")}`, `${plural(n, "picture")} seen`);
+        const f = r.total ? n / r.total : 0;
+        return `<div class="ins-li av click" data-go="/performers/${esc(r.id)}" data-tip="${esc(tc(`${p.name}\n在其图片上花了 ${fmtDur(r.s)}（Slideshow）\n${sub}`, `${p.name}\n${fmtDur(r.s)} on their pictures in Slideshow\n${sub}`))}">
+          ${avatar(p)}<div style="min-width:0"><div class="n">${esc(p.name)}</div><div class="sub">${sub}</div>
+          <div class="ins-trk" style="height:5px;margin-top:4px;--c:var(--cy)"><i style="width:${r.total ? Math.max(2, Math.round(f * 100)) : 0}%"></i></div></div>
+          <div class="v" style="color:var(--hi);font-weight:700">${fmtDur(r.s)}</div></div>`;
+      }).join("");
+    } else {
+      const ppl = imagePeople(list).slice(0, 8), max = ppl.length ? ppl[0].s : 1;
+      people = ppl.map((x) => {
+        const p = m.perfById.get(x.id) || { name: tc(`演员 ${x.id}`, `Performer ${x.id}`) };
+        const sub = `${plural(x.images, "picture")} · ${plural(x.n, "view")}`;
+        return `<div class="ins-li av click" data-go="/performers/${esc(x.id)}" data-tip="${esc(tc(`${p.name}\n在其图片上花了 ${fmtDur(x.s)}\n${sub}`, `${p.name}\n${fmtDur(x.s)} on their pictures\n${sub}`))}">
+          ${avatar(p)}<div style="min-width:0"><div class="n">${esc(p.name)}</div><div class="sub">${sub}</div>
+          <div class="ins-trk" style="height:5px;margin-top:4px;--c:var(--cy)"><i style="width:${Math.max(2, Math.round((x.s / Math.max(max, 1e-9)) * 100))}%"></i></div></div>
+          <div class="v" style="color:var(--hi);font-weight:700">${fmtDur(x.s)}</div></div>`;
+      }).join("");
+    }
+    const imgs = M.top.filter((r) => !P.gone.has(r.id)).slice(0, 8).map((r) => {
+      const x = P.meta.get(r.id) || null;
+      const sub = [plural(r.n, "view"), x && x.o && !m.noO ? os(x.o) : ""].filter(Boolean).join(" · ");
+      return `<div class="ins-li click" data-go="/images/${esc(r.id)}">${thumb(x)}
+        <div style="min-width:0"><div class="n">${esc(x ? x.title : tc(`图片 ${r.id}`, `Image ${r.id}`))}</div><div class="sub">${sub}</div></div>
         <div class="v" style="color:var(--hi);font-weight:700">${fmtDur(r.s)}</div></div>`;
     }).join("");
+    const gals = imageGalleries(list).slice(0, 8);
+    const galHtml = rows(gals.map((g) => ({ label: g.name, value: g.s, text: fmtDur(g.s), go: `/galleries/${g.id}`,
+      tip: tc(`${g.name}\n${fmtDur(g.s)} · ${plural(g.n, "view")} · ${plural(g.images, "picture")} 已看`, `${g.name}\n${fmtDur(g.s)} · ${plural(g.n, "view")} · ${plural(g.images, "picture")} viewed`) })), { lw: "minmax(110px,200px)", vw: "64px" });
+    const reading = P.busy && !P.meta.size ? `<div class="ins-note">${tc("正在从 Stash 读取图片…", "Reading the pictures from Stash…")}</div>` : "";
+    const failed = P.err ? `<div class="ins-note">${tc(`无法从 Stash 读取图片（${esc(P.err)}）；一分钟后重试。`, `Could not read the pictures from Stash (${esc(P.err)}); trying again in a minute.`)}</div>` : "";
     return card(head,
       `<div class="ins-tiles" style="margin:0 0 12px">
-        ${tile("clock", "cy", tc("图片时长", "Time with pictures"), fmtDur(P.secs), P.week ? tc(`本周 ${fmtDur(P.week)}`, `${fmtDur(P.week)} this week`) : tc("本周没有", "none this week"))}
-        ${tile("image", "bl", tc("已看图片", "Pictures seen"), fmtN(P.seen), P.weekN ? tc(`本周 ${fmtN(P.weekN)}`, `${fmtN(P.weekN)} this week`) : tc("本周没有", "none this week"))}
-        ${tile("calendar", "or", tc("今天", "Today"), P.today ? fmtDur(P.today) : "–", tc("停留在屏幕上", "on screen"))}
-        ${tile("flame", "ye", tc("天数", "Days"), fmtN(P.daysViewed), tc("最近 120 天里有图片的日子", "with pictures, last 120 days"))}
+        ${tile("clock", "cy", tc("图片时长", "Time with pictures"), fmtDur(M.secs), M.week ? tc(`本周 ${fmtDur(M.week)}`, `${fmtDur(M.week)} this week`) : tc("本周没有", "none this week"))}
+        ${tile("image", "bl", M.since ? tc(`自 ${fmtDate(parseDay(M.since), { month: "short", day: "numeric" })} 起查看`, `Views since ${fmtDate(parseDay(M.since), { month: "short", day: "numeric" })}`) : tc("查看次数", "Views"), fmtN(M.views), M.images ? `${plural(M.images, "picture")}${M.weekN ? tc(` · 本周 ${fmtN(M.weekN)}`, ` · ${fmtN(M.weekN)} this week`) : ""}` : M.ssSeen ? tc(`Slideshow 里已看 ${fmtN(M.ssSeen)} 张`, `${fmtN(M.ssSeen)} seen in Slideshow`) : tc("从 2.21.0 起统计", "counted from 2.21.0 on"))}
+        ${tile("calendar", "or", tc("今天", "Today"), M.today ? fmtDur(M.today) : "–", tc("停留在屏幕上", "on screen"))}
+        ${tile("flame", "ye", tc("天数", "Days"), fmtN(M.daysViewed), tc("有图片的日子", "with pictures"))}
       </div>
       <div class="ins-grid" style="margin:0">
-        <div><div class="ins-sub" style="margin:0 0 6px">${tc("最近 30 天", "The last 30 days")}</div>${barChart(bars, { fmt: (v) => (v ? fmtDur(v) : "0"), c: "cy", height: 90 })}</div>
-        <div><div class="ins-sub" style="margin:0 0 6px">${tc("演员在图片上花的时间", "Performers by time on their pictures")}</div>${people || `<div class="ins-empty">${tc("到目前为止看过的图片里没有演员。", "No performers in the pictures seen so far.")}</div>`}</div>
-      </div>${bad}`);
+        <div><div class="ins-sub" style="margin:0 0 6px">${tc("最近 30 天", "The last 30 days")}</div>${barChart(bars, { fmt: (v) => (v ? fmtDur(v) : "0"), c: "cy", height: 90 })}
+          <div class="ins-sub" style="margin:12px 0 6px">${tc("按查看器", "By viewer")}</div>${srcHtml}
+          ${M.ssSeen ? `<div class="ins-note">${tc(`Slideshow：首次看到 ${plural(M.ssSeen, "picture")}。`, `Slideshow: ${plural(M.ssSeen, "picture")} seen for the first time.`)}</div>` : ""}</div>
+        <div><div class="ins-sub" style="margin:0 0 6px">${tc(`演员在图片上花的时间${S && S.top.length ? "（Slideshow）" : ""}`, `Performers by time on their pictures${S && S.top.length ? " (Slideshow)" : ""}`)}</div>${people || `<div class="ins-empty">${tc("到目前为止看过的图片里没有演员。", "No performers in the pictures seen so far.")}</div>`}</div>
+      </div>
+      <div class="ins-grid" style="margin:12px 0 0">
+        <div><div class="ins-sub" style="margin:0 0 6px">${tc("图片用时", "Pictures by time")}</div>${imgs || `<div class="ins-empty">${tc("每张图片从 2.21.0 起显示在这里。", "Each picture shows here from 2.21.0 on.")}</div>`}</div>
+        <div><div class="ins-sub" style="margin:0 0 6px">${tc("图库用时", "Galleries by time")}</div>${galHtml || `<div class="ins-empty">${P.busy ? tc("正在读取…", "Reading…") : tc("看过的图片不属于任何图库。", "No gallery among the pictures viewed.")}</div>`}</div>
+      </div>${reading}${failed}${bad}`);
   }
 
   // ── Library ───────────────────────────────────────────────────────────────
@@ -5401,6 +6285,7 @@
     if (imgSize) resSegs.push({ label: isZh() ? "图片" : "images", size: imgSize, color: "var(--sx-gr)" });
 
     // release or added timeline
+    let yearOnly = 0;
     const source = l.timeline === "added" ? m.lib.added : m.lib.released;
     let bars;
     if (l.year === null) {
@@ -5415,8 +6300,11 @@
     } else {
       const counts = new Array(12).fill(0);
       for (const s of m.scenes) {
-        const when = l.timeline === "added" ? (s.created ? new Date(s.created) : null) : (parseDay(s.date) !== null ? new Date(parseDay(s.date)) : null);
+        const when = l.timeline === "added" ? (s.created ? new Date(s.created) : null) : null;
+        const rel = l.timeline === "added" ? null : releaseOf(s.date);
         if (when && when.getFullYear() === l.year) counts[when.getMonth()] += 1;
+        // a year alone belongs to no month: counted in the year chart, said here
+        if (rel && rel.y === l.year) { if (rel.mo) counts[rel.mo - 1] += 1; else yearOnly += 1; }
       }
       bars = counts.map((n, i) => {
         const from = `${l.year}-${pad2(i + 1)}-01`, to = dayKey(new Date(l.year, i + 1, 0).getTime());
@@ -5426,7 +6314,7 @@
                    : { type: "date", modifier: "BETWEEN", value: { value: from, value2: to } }], "date", "asc")) : null };
       });
     }
-    const undatedN = l.timeline === "added" ? 0 : m.scenes.filter((s) => parseDay(s.date) === null).length;
+    const undatedN = l.timeline === "added" ? 0 : m.scenes.filter((s) => releaseOf(s.date) === null && !isEpoch(s.date)).length;
 
     const nbCard = (icon, cc, label, value, sub, url, tip) => value === null ? "" :
       `<div class="ins-card ins-nb${url ? " click" : ""}" style="--c:var(--${cc});${url ? "cursor:pointer" : ""}" ${url ? `data-go="${esc(url)}"` : ""} ${tip ? `data-tip="${esc(tip)}"` : ""}>
@@ -5445,7 +6333,7 @@
       inGroup === null ? null : { label: app.set.moviesName ? tc("在影片中", "In a group") : tc("在合集中", "In a group"), value: inGroup, color: "var(--bl)", icon: ic("film") },
       { label: tc("可交互", "Interactive"), value: m.scenes.filter((s) => s.interactive).length, go: S([{ type: "interactive", value: "true" }]), color: "var(--or)", icon: ic("pulse") },
     ].filter(Boolean).map((r) => ({ ...r, text: `${pct(share(r.value))} <small>${fmtN(r.value)}</small>`, icon: `<span style="color:${r.color}">${r.icon}</span>` }));
-    const rbands = [[90, 101, tc("5 星", "5 stars")], [70, 90, tc("4 星", "4 stars")], [50, 70, tc("3 星", "3 stars")], [30, 50, tc("2 星", "2 stars")], [0, 30, tc("1 星", "1 star")]].map(([a, b, label]) => {
+    const rbands = [[90, 101, tc("4.5 星及以上", "4.5 and up")], [70, 90, tc("3.5 至 4.5 星", "3.5 to 4.5")], [50, 70, tc("2.5 至 3.5 星", "2.5 to 3.5")], [30, 50, tc("1.5 至 2.5 星", "1.5 to 2.5")], [0, 30, tc("1.5 星以下", "under 1.5")]].map(([a, b, label]) => {
       const ss = m.scenes.filter((s) => s.rating !== null && s.rating !== undefined && s.rating >= a && s.rating < b);
       const o = ss.reduce((x, s) => x + (s.o || 0), 0);
       return { label, value: ss.length, text: m.noO ? fmtN(ss.length) : `${fmtN(ss.length)} <small>${ss.length ? (o / ss.length).toFixed(2) : "0"}${tc(" 每次 O 的场景数", " O/scene")}</small>`,
@@ -5485,7 +6373,7 @@
         ${nb.longest ? nbCard("ruler", "pu", tc("最长", "Longest"), fmtDur(nb.longest.dur), nb.longest.title, sc(nb.longest)) : ""}
         ${nb.shortest ? nbCard("ruler", "bl", tc("最短", "Shortest"), fmtDur(nb.shortest.dur), nb.shortest.title, sc(nb.shortest)) : ""}
         ${nb.biggest ? nbCard("disk", "or", tc("最大文件", "Biggest file"), fmtBytes(nb.biggest.fsize), `${nb.biggest.title} · ${resOf(nb.biggest)} ${codecName(nb.biggest.vc)}`, sc(nb.biggest)) : ""}
-        ${nb.oldest ? nbCard("calendar", "ye", tc("最早发行", "Oldest release"), fmtDate(parseDay(nb.oldest.date)), nb.oldest.title, sc(nb.oldest)) : ""}
+        ${nb.oldest ? nbCard("calendar", "ye", tc("最早发行", "Oldest release"), releaseText(nb.oldest.date), nb.oldest.title, sc(nb.oldest)) : ""}
         ${nb.newest ? nbCard("spark", "gr", tc("最新添加", "Newest addition"), ago(nb.newest.created), nb.newest.title, sc(nb.newest)) : ""}
         ${nb.cast ? nbCard("users", "ma", tc("参演最多", "Biggest cast"), plural(nb.cast.perf.length, "performer"), nb.cast.title, sc(nb.cast)) : ""}
         ${nb.played ? nbCard("play", "cy", tc("播放最多", "Most played"), plural(nb.played.plays, "play"), nb.played.title, sc(nb.played)) : ""}
@@ -5497,7 +6385,7 @@
         Longest, the totals and the averages.`)} <span class="ins-go" data-go="${esc(S([{ type: "duration", modifier: "GREATER_THAN", value: { value: ODD_DUR_PS } }], "duration"))}">${tc("列出最长的", "List the longest")}${ic("arrow")}</span></span></div>` : ""}
       ${card({ title: l.year === null ? (l.timeline === "added" ? tc("按年份看加入 Stash", "Added to Stash, by year") : tc("按年份看发行", "Released, by year")) : tc(`${l.year} 年，按月`, `${l.year}, by month`), icon: "calendar", c: "or",
         right: `${chipFor("lib", "timeline", "released", tc("发行", "Released"), "or")}${chipFor("lib", "timeline", "added", tc("加入 Stash", "Added to Stash"), "or")}${l.year !== null ? ` <button class="ins-chip ins-chipic" data-set="lib.year=null">${ic("back")}${tc("全部年份", "all years")}</button>` : ""}`,
-        sub: tc(`${l.year === null ? "点击某年查看它的各月。" : "点击某月列出那些场景。"}${undatedN ? ` ${plural(undatedN, "scene")}因为没有发行日期而没有显示。` : ""}`, `${l.year === null ? "Click a year to see its months." : "Click a month to list those scenes."}${undatedN ? ` ${plural(undatedN, "scene")} without a release date are not shown.` : ""}`) },
+        sub: tc(`${l.year === null ? "点击某年查看它的各月。" : "点击某月列出那些场景。"}${undatedN ? ` ${plural(undatedN, "scene")}因为没有发行日期而没有显示。` : ""}${yearOnly ? ` ${plural(yearOnly, "scene")}只标了 ${l.year} 年、没有月份，不计入柱状图。` : ""}`, `${l.year === null ? "Click a year to see its months." : "Click a month to list those scenes."}${undatedN ? ` ${plural(undatedN, "scene")} without a release date are not shown.` : ""}${yearOnly ? ` ${plural(yearOnly, "scene")} dated ${l.year} with no month ${yearOnly === 1 ? "is" : "are"} not in the bars.` : ""}`) },
         bars.length ? barChart(bars, { c: l.timeline === "added" ? "cy" : "or" }) : `<div class="ins-empty">${tc("还没有日期。", "No dates yet.")}</div>`)}
       <div class="ins-grid">
         ${card({ title: tc("时长", "Lengths"), icon: "clock", c: "pu", sub: tc(`中位数 ${fmtDur(percentile(m.scenes.map(durOf).filter(Boolean).sort((a, b) => a - b), 0.5))} · 点击可列出`, `Median ${fmtDur(percentile(m.scenes.map(durOf).filter(Boolean).sort((a, b) => a - b), 0.5))} · click to list`) },
@@ -5505,7 +6393,7 @@
         ${card({ title: tc("状态", "State"), icon: "check", c: "gr", sub: tc("占场景的比例 · 点击可列出", "Share of scenes · click to list") }, rows(stateRows, { max: L.scenes, lw: "minmax(110px,130px)", vw: "110px" }))}
       </div>
       <div class="ins-grid">
-        ${card({ title: tc("评分", "Ratings"), icon: "star", c: "ye", sub: m.noO ? tc("每个评分档的场景数", "Scenes per rating") : tc("每个评分档的场景数，以及每档每次 O 的场景数", "Scenes per rating, and O's per scene at each") }, rows(rbands, { lw: "minmax(80px,100px)", vw: "140px" }))}
+        ${card({ title: tc("评分", "Ratings"), icon: "star", c: "ye", sub: m.noO ? tc("每个评分档（按星级）的场景数", "Scenes per rating, in stars") : tc("每个评分档（按星级）的场景数，以及每档每次 O 的场景数", "Scenes per rating, in stars, and O's per scene at each") }, rows(rbands, { lw: "minmax(80px,100px)", vw: "140px" }))}
         ${card({ title: tc("参演人数", "Cast size"), icon: "users", c: "ma", sub: tc("每个场景的演员数", "Performers per scene") }, rows(castRows.map((r) => ({ ...r, text: `${fmtN(r.value)} <small>${pct(share(r.value))}</small>` })), { lw: "minmax(90px,110px)", vw: "96px" }))}
       </div>`;
   }
@@ -5515,7 +6403,7 @@
   const VC_MATCH = { H264: "h264", HEVC: "hevc", AV1: "av1", VP9: "vp9", VP8: "vp8", "MPEG-4": "mpeg4", WMV: "wmv", "VC-1": "vc1", "MPEG-2": "mpeg2", "MPEG-1": "mpeg1" };
   const RES_LINK = { "8K": ["EQUALS", "8k"], "5K+": ["GREATER_THAN", "4k"], "4K": ["EQUALS", "4k"], "1440p": ["EQUALS", "1440p"], "1080p": ["EQUALS", "1080p"],
                      "720p": ["EQUALS", "720p"], "480p": ["EQUALS", "480p"], "below 480p": ["LESS_THAN", "480p"] };
-  const FPS_LINK = { "24/25": [0, 26], "30": [27, 39], "50": [40, 54], "60": [55, 64], "over 60": [65, null] };
+  const FPS_LINK = Object.fromEntries(FPS_BUCKETS.map((b) => [b[0], [b[1], b[2]]]));
 
   // Display-only Chinese for the logical keys above. The keys themselves stay
   // English: RES_LINK / FPS_LINK and the `order` arrays match on them, and the
@@ -5534,13 +6422,13 @@
     if (order) list.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key)); else list.sort((a, b) => b.n - a.n);
     const tot = list.reduce((a, r) => a + r.n, 0);
     const max = Math.max(1, ...list.map((r) => r.n));
-    return `<div class="hd"><span>${o.head}</span><span>${tc(`共 ${fmtN(tot)} 个文件`, `${fmtN(tot)} files`)}</span></div>` + rows(list.slice(0, o.limit || 9).map((r, i) => {
+    return `<div class="hd"><span>${o.head}</span><span>${plural(tot, "scene")}</span></div>` + rows(list.slice(0, o.limit || 9).map((r, i) => {
       const key = o.disp ? o.disp(r.key) : r.key;
       const tm = o.tipMore ? o.tipMore(r) : "";
       return { label: key, value: r.n, text: `${fmtN(r.n)} <small>${pct(r.n / Math.max(1, tot))}</small>`,
         color: o.color ? o.color(r, i) : CYCLE[i % CYCLE.length], go: o.link ? o.link(r) : null,
-        tip: tc(`${key}：${plural(r.n, "file")}，${fmtBytes(r.size)}，${fmtDur(r.secs)}${r.secs ? `\n每小时 ${fmtBytes((r.size / r.secs) * 3600)}` : ""}${tm}`,
-               `${r.key}: ${plural(r.n, "file")}, ${fmtBytes(r.size)}, ${fmtDur(r.secs)}${r.secs ? `\n${fmtBytes((r.size / r.secs) * 3600)} per hour` : ""}${tm}`) };
+        tip: tc(`${key}：${plural(r.n, "scene")}，${fmtBytes(r.size)}，${fmtDur(r.secs)}${r.secs ? `\n每小时 ${fmtBytes((r.size / r.secs) * 3600)}` : ""}${tm}`,
+               `${r.key}: ${plural(r.n, "scene")}, ${fmtBytes(r.size)}, ${fmtDur(r.secs)}${r.secs ? `\n${fmtBytes((r.size / r.secs) * 3600)} per hour` : ""}${tm}`) };
     }), { max, lw: "minmax(64px,92px)", vw: "88px" });
   }
 
@@ -5587,10 +6475,10 @@
           tipMore: (r) => (r.key === "VR" ? tc("\n按比例与尺寸判定：宽 4K 以上的 2:1，或 2.8K 以上的 1:1", "\nTold by shape: 2:1 at 4K wide or more, or 1:1 at 2.8K or more") : "") })))}
       </div>
       <div class="ins-grid">
-        ${card({ title: tc("各分辨率的码率", "Bitrate by resolution"), icon: "gauge", c: "cy", sub: tc("Mbps。一半的文件落在低与高之间；超过中位数 2.5 倍的算作空间大户。", "Mbps. Half the files sit between low and high; over 2.5× the median counts as a space hog.") },
-          con(`<table><tr><th>${tc("分辨率", "Res")}</th><th>${tc("文件", "Files")}</th><th>${tc("低 10%", "Low 10%")}</th><th>${tc("中位数", "Median")}</th><th>${tc("高 10%", "High 10%")}</th><th>${tc("大户阈值", "Hog above")}</th></tr>${brRows}</table>`))}
+        ${card({ title: tc("各分辨率的码率", "Bitrate by resolution"), icon: "gauge", c: "cy", sub: tc("Mbps。十份文件里有八份落在低与高之间；超过中位数 2.5 倍的算作空间大户。", "Mbps. Eight in ten files sit between low and high; over 2.5× the median counts as a space hog.") },
+          con(`<table><tr><th>${tc("分辨率", "Res")}</th><th>${tc("场景", "Scenes")}</th><th>${tc("低 10%", "Low 10%")}</th><th>${tc("中位数", "Median")}</th><th>${tc("高 10%", "High 10%")}</th><th>${tc("大户阈值", "Hog above")}</th></tr>${brRows}</table>`))}
         ${card({ title: tc("每小时占用", "Cost per hour"), icon: "disk", c: "cy", sub: tc("视频每小时占用的存储，按编码分类。点一个编码可按文件大小从大到小列出它的文件。", "Storage an hour of video takes, by codec. Click a codec to list its files, largest first.") },
-          con(`<table><tr><th>${tc("编码", "Codec")}</th><th>${tc("文件", "Files")}</th><th>${tc("每小时", "Per hour")}</th><th>${tc("平均分辨率", "Avg res")}</th><th>${tc("占空间", "Of space")}</th></tr>${costRows}</table>`))}
+          con(`<table><tr><th>${tc("编码", "Codec")}</th><th>${tc("场景", "Scenes")}</th><th>${tc("每小时", "Per hour")}</th><th>${tc("平均分辨率", "Avg res")}</th><th>${tc("占空间", "Of space")}</th></tr>${costRows}</table>`))}
       </div>
       ${spaceCard(m, fs, net)}
       <div class="ins-note" style="text-align:center">${tc(`重复项、需要重编码或升级的文件、空间大户都在 ${go("#", "操作")} 标签页。`, `Duplicates, files to re-encode or upgrade, and space hogs are on the ${go("#", "Actions")} tab.`)}</div>`;
@@ -5613,55 +6501,82 @@
     const gs = libGenders(m);
     if (gs.length < 2) return "";
     const on = cur === null || cur === undefined ? "ALL" : cur;
-    const chip = (v, label, tip) => `<button class="ins-chip${on === v ? " on" : ""}" style="--c:var(--${c})" data-set="${grp}.${key}=${esc(v)}"${tip ? ` data-tip="${esc(tip)}"` : ""}>${esc(label)}</button>`;
+    const chip = (v, label, tip) => `<button class="ins-chip${on === v ? " on" : ""}" aria-pressed="${on === v}" style="--c:var(--${c})" data-set="${grp}.${key}=${esc(v)}"${tip ? ` data-tip="${esc(tip)}"` : ""}>${esc(label)}</button>`;
     return `<div class="ins-dims ins-gchips">${lead ? `<span class="g">${esc(lead)}</span>` : ""}${chip("ALL", tc("全部", "Everyone"))}${gs.map((x) => chip(x.k, isZh() ? GENDERS_ZH[x.k] : x.label, plural(x.n, "performer"))).join("")}</div>`;
   }
+  // 2.21.0 (forum: "expand 'what works for you' to use images too"): Scenes
+  // or Pictures. Pictures are the ones Insights has heard of (and those with
+  // an O), each counted as a scene would be: its views as plays, its time on
+  // screen as time watched, its O count; the shares are of those pictures,
+  // not of every image in the library (Insights never reads them all).
+  const imgChoices = () => ({ wmetric: isZh() ? [["o", "O 次数", "o"], ["plays", "查看次数", "noO"], ["watch", "图片时长"]] : [["o", "O's", "o"], ["plays", tc("查看次数", "Viewed"), "noO"], ["watch", tc("图片时长", "Time")]] });
+  const worksImagesOn = () => picsHeard() || !!(app.pimg.oImages && app.pimg.oImages.length);
+  const worksWords = (img) => (img
+    ? { one: "picture", many: tc("图片", "pictures"), lib: tc("看过的图片", "the pictures you looked at"), libShort: tc("图片", "pictures"), with: tc("图片里的演员性别", "Pictures with"), side: tc("图片", "PICTURE"), play: "view", plays: tc("查看次数", "views"), played: tc("查看", "viewed"), watched: tc("屏幕时间", "on screen"), watching: tc("图片时长", "time") }
+    : { one: "scene", many: tc("场景", "scenes"), lib: tc("媒体库", "the library"), libShort: tc("媒体库", "library"), with: tc("演员性别", "Scenes with"), side: tc("场景", "SCENE"), play: "play", plays: tc("播放", "plays"), played: tc("播放", "played"), watched: tc("观看", "watched"), watching: tc("观看", "watching") });
   function worksCard(m, y) {
-    const noO = m.noO, wm = choice("wmetric", y.wmetric, noO);
-    const pulls = strongestPulls(noO ? "plays" : "o");
-    const dim = ALL_DIMS.find((d) => d.id === y.dim) || ALL_DIMS[0];
+    // 2.21.1 (the owner: "what works for you doesnt seem to have pictures switch"): the switch was there only once a
+    // picture had been heard of or had an O, so on a fresh install it never showed. Now with any picture in the
+    // library (picturesShown); Pictures with nothing heard yet says how it fills up instead of a blank card.
+    if (y.wsrc === "images" && !worksImagesOn() && picturesShown(m))
+      return card({ title: tc("什么对你有效", "What works for you"), icon: "spark", c: "gr", id: "ins-works",
+        right: `${chipFor("you", "wsrc", "scenes", tc("场景", "Scenes"), "gr")}${chipFor("you", "wsrc", "images", tc("图片", "Pictures"), "gr")}` },
+        `<div class="ins-empty">${tc("还没有计入图片。从现在起，你在 Stash 图片页面或查看器、Slideshow 或其他插件的查看器里打开的图片都会计入，并带上图片上的 O；看得越多，这里越完整。", "No pictures counted yet. Pictures you open in Stash (the image page or its viewer), in Slideshow or in another plugin's viewer count from now on, with the O's on your pictures; this fills up as you look.")}</div>`);
+    const img = y.wsrc === "images" && worksImagesOn(), U = worksWords(img), table = img ? imgChoices() : null;
+    const noO = m.noO, wm = choice("wmetric", y.wmetric, noO, table);
+    const dims = img ? IMG_DIMS : ALL_DIMS, T = (id) => (img ? imgTraits(id) : traits(id));
+    const pulls = img ? pullsOf(PERFORMER_TRAITS.concat(IMAGE_TRAITS.filter((x) => x.id === "tags" || x.id === "studio")).map((d) => ({ d, T: T(d.id) })), noO ? "plays" : "o")
+      : strongestPulls(noO ? "plays" : "o");
+    const dim = dims.find((d) => d.id === y.dim) || dims[0];
     const ordinal = isOrdinal(dim.id);
     // "auto" is the dimension's natural reading: in order where it has one,
     // strongest first where it does not
     const sort = y.sort === "size" ? "size" : ordinal && y.sort !== "pull" ? "order" : "pull";
-    const R = rankTraits(traits(dim.id), dim.id, wm, { small: y.small, sort: sort === "order" ? undefined : sort });
+    const R = rankTraits(T(dim.id), dim.id, wm, { small: y.small, sort: sort === "order" ? undefined : sort });
     const color = wm === "watch" ? "cy" : wm === "plays" ? "bl" : "o";
     const side = (title, list) => `<div class="h">${title}</div>` + list.map((d) =>
-      `<button class="ins-side-b${y.dim === d.id ? " on" : ""}" data-set="you.dim=${d.id}">${esc(dimLabel(d))}</button>`).join("");
-    const what = wm === "watch" ? tc("观看", "watching") : wm === "plays" ? tc("播放", "plays") : tc("O", "O's");
+      `<button class="ins-side-b${dim.id === d.id ? " on" : ""}" aria-pressed="${dim.id === d.id}" data-set="you.dim=${d.id}">${esc(dimLabel(d))}</button>`).join("");
+    const what = wm === "watch" ? tc(img ? "图片时长" : "观看", U.watching) : wm === "plays" ? tc(img ? "查看次数" : "播放", U.plays) : tc("O", "O's");
     // 2.16.1: a row without enough to tell says "few" where the lift goes (its count in the tooltip), no bar, no tone
-    const few = (r) => (wm === "o" ? os(r.o) : plural(r.plays, "play"));
-    const cw = wm === "o" ? tc("O", "O's") : tc("播放", "plays");
+    const few = (r) => (wm === "o" ? os(r.o) : plural(r.plays, U.play));
+    const cw = wm === "o" ? tc("O", "O's") : tc(img ? "查看次数" : "播放", U.plays);
+    const known = R.unknown ? tc(`已知的${img ? "图片" : "场景"}`, `the ${U.many} where it is known`) : tc(img ? "看过的图片" : "媒体库", U.lib);
+    const link = (v) => (img ? imageTraitLink(dim.id, v) : traitLink(dim.id, v));
     const rowsHtml = R.rows.slice(0, 60).map((r) => {
-      const x = liftPos(r.mLift), w = Math.abs(x) * 50, tone = liftTone(r.mLift), link = traitLink(dim.id, r.value);
-      return `<div class="ins-lr${r.top ? " top" : ""}${r.sure ? "" : " few"}${link ? " click" : ""}" ${link ? `data-go="${esc(link)}"` : ""}
-        data-tip="${esc(tc(`${traitLabel(dim.id, r.value)}\n${fmtN(r.scenes)} 个场景 · 占库中 ${pct(r.libShare)}\n${noO ? `播放 ${r.plays}× · 占你的 ${pct(r.playShare)}` : `${os(r.o)} · 占你的 ${pct(r.oShare)}\n播放 ${r.plays}×`} · 观看 ${fmtDur(r.watch)}（${pct(r.watchShare)}）\n${r.sure ? `强度排名第 ${r.rank}` : "次数太少，无法判断"}`, `${traitLabel(dim.id, r.value)}\n${fmtN(r.scenes)} scenes · ${pct(r.libShare)} of the library\n${noO ? `played ${r.plays}× · ${pct(r.playShare)} of yours` : `${os(r.o)} · ${pct(r.oShare)} of yours\nplayed ${r.plays}×`} · watched ${fmtDur(r.watch)} (${pct(r.watchShare)})\n${r.sure ? `rank ${r.rank} by strength` : "too few to tell"}`))}">
+      const x = liftPos(r.mLift), w = Math.abs(x) * 50, tone = liftTone(r.mLift), go = link(r.value);
+      return `<div class="ins-lr${r.top ? " top" : ""}${r.sure ? "" : " few"}${go ? " click" : ""}" ${go ? `data-go="${esc(go)}"` : ""}
+        data-tip="${esc(tc(`${traitLabel(dim.id, r.value)}\n${plural(r.scenes, U.one)} · 占${known} ${pct(r.libShare)}\n${noO ? `${img ? "查看" : "播放"} ${fmtN(r.plays)} 次 · 占你的 ${pct(r.playShare)}` : `${os(r.o)} · 占你的 ${pct(r.oShare)}\n${img ? "查看" : "播放"} ${fmtN(r.plays)} 次`} · ${img ? "屏幕时间" : "观看"} ${fmtDur(r.watch)}（${pct(r.watchShare)}）\n${r.sure ? `强度排名第 ${r.rank}` : "次数太少，无法判断"}`, `${traitLabel(dim.id, r.value)}\n${plural(r.scenes, U.one)} · ${pct(r.libShare)} of ${known}\n${noO ? `${U.played} ${r.plays}× · ${pct(r.playShare)} of yours` : `${os(r.o)} · ${pct(r.oShare)} of yours\n${U.played} ${r.plays}×`} · ${U.watched} ${fmtDur(r.watch)} (${pct(r.watchShare)})\n${r.sure ? `rank ${r.rank} by strength` : "too few to tell"}`))}">
         <span class="rk">${r.sure ? r.rank : ""}</span>
         <span class="l">${traitIcon(dim.id, r.value)}<span>${esc(traitLabel(dim.id, r.value))}</span></span>
         <div class="ins-div">${r.sure ? `<i style="left:${x >= 0 ? 50 : 50 - w}%;width:${Math.max(0.8, w).toFixed(1)}%;background:var(--${tone === "up" ? "gr" : tone === "down" ? "re" : "tx3"})"></i>` : ""}</div>
-        <span class="nums">${tc(`${pct(r.mShare)} 的 ${what} · 占场景 ${pct(r.libShare)}`, `${pct(r.mShare)} of ${what} · ${pct(r.libShare)} of scenes`)}</span>
+        <span class="nums">${tc(`${pct(r.mShare)} 的${what} · 占${img ? "图片" : "场景"} ${pct(r.libShare)}`, `${pct(r.mShare)} of ${what} · ${pct(r.libShare)} of ${U.many}`)}</span>
         ${r.sure ? `<span class="ins-lift ${tone}">${r.mLift.toFixed(1)}×</span>` : `<span class="ins-lift few" aria-label="${esc(tc(`${few(r)}，次数太少，无法判断`, `${few(r)}, too few to tell`))}">${tc("太少", "few")}</span>`}</div>`;
     }).join("");
+    // the switch, only once there are pictures to compare
+    const srcChips = worksImagesOn() || picturesShown(m) ? `${chipFor("you", "wsrc", "scenes", tc("场景", "Scenes"), "gr")}${chipFor("you", "wsrc", "images", tc("图片", "Pictures"), "gr")} &nbsp;` : "";
+    const reading = img && app.pimg.busy && !app.pimg.meta.size;
     return card({ title: tc("什么对你有效", "What works for you"), icon: "spark", c: "gr", id: "ins-works",
-      right: `${choices("wmetric", noO).map(([v, label]) => `<button class="ins-chip${wm === v ? " on" : ""}" style="--c:var(--gr)" data-set="you.wmetric=${v}">${label}</button>`).join("")} &nbsp;
+      right: `${srcChips}${choices("wmetric", noO, table).map(([v, label]) => `<button class="ins-chip${wm === v ? " on" : ""}" aria-pressed="${wm === v}" style="--c:var(--gr)" data-set="you.wmetric=${v}">${label}</button>`).join("")} &nbsp;
         ${ordinal ? `${chipFor("you", "sort", "auto", tc("按顺序", "In order"), "gr")}${chipFor("you", "sort", "pull", tc("最强", "Strongest"), "gr")}` : chipFor("you", "sort", "auto", tc("最强", "Strongest"), "gr")}${chipFor("you", "sort", "size", tc("最大", "Biggest"), "gr")}`,
-      sub: tc(`每个分组相对它在库中所占份额对你的表现。线右侧表示${noO ? "你播放得比它的份额更多" : "更容易让你达到高潮"}。最强的三个会高亮。`, `How each group does for you against its share of the library. Right of the line ${noO ? "you play more than its share" : "gets you there more often"}. The three strongest are highlighted.`) },
-      `${genderChips(m, "you", "wgender", worksGender(m), "gr", tc("演员性别", "Scenes with"))}` +
-      `${pulls.length ? `<div class="ins-pulls">${pulls.map(({ d, r, lift, share }) => `<div class="ins-well ins-pull" data-set="you.dim=${d.id}"
-        data-tip="${esc(tc(`${r.scenes} 个场景（占库中 ${pct(r.libShare)}）\n${noO ? plural(r.plays, "play") : os(r.o)}（占你的 ${pct(share)}）`, `${r.scenes} scenes (${pct(r.libShare)} of the library)\n${noO ? plural(r.plays, "play") : os(r.o)} (${pct(share)} of yours)`))}">
+      sub: img ? tc(`每组图片相对你在所看图片（以及带 O 的图片）中的占比对你的表现。线右侧表示${noO ? "你看它比它的份额更多" : "它更容易让你达到高潮"}。最强的三个会高亮。`, `How each group of pictures does for you against its share of the pictures you looked at (and those with an O). Right of the line ${noO ? "you look at it more than its share" : "gets you there more often"}. The three strongest are highlighted.`)
+        : tc(`每个分组相对它在已知该细节的场景中所占份额对你的表现。线右侧表示${noO ? "你播放得比它的份额更多" : "更容易让你达到高潮"}。最强的三个会高亮。`, `How each group does for you against its share of the scenes where that detail is known. Right of the line ${noO ? "you play more than its share" : "gets you there more often"}. The three strongest are highlighted.`) },
+      `${genderChips(m, "you", "wgender", worksGender(m), "gr", tc(img ? "图片里的演员性别" : "演员性别", U.with))}` +
+      `${!pulls ? `<div class="ins-note">${tc("正在计算你最强的偏好…", "Working out your strongest pulls…")}</div>` : pulls.length ? `<div class="ins-pulls">${pulls.map(({ d, r, lift, share }) => `<div class="ins-well ins-pull" data-set="you.dim=${d.id}"
+        data-tip="${esc(tc(`${plural(r.scenes, U.one)}（占${known} ${pct(r.libShare)}）\n${noO ? `${img ? "查看" : "播放"} ${fmtN(r.plays)} 次` : os(r.o)}（占你的 ${pct(share)}）`, `${plural(r.scenes, U.one)} (${pct(r.libShare)} of the ${U.many} where it is known)\n${noO ? plural(r.plays, U.play) : os(r.o)} (${pct(share)} of yours)`))}">
         <div class="k">${esc(dimLabel(d))}</div><div class="n">${traitIcon(d.id, r.value)}<span>${esc(traitLabel(d.id, r.value))}</span></div><span class="ins-lift up">${lift.toFixed(1)}×</span>
-        <div class="d">${tc(`${pct(share)} 的${noO ? "播放" : " O"}来自 ${pct(r.libShare)} 的场景`, `${pct(share)} of ${noO ? "plays" : "O's"} from ${pct(r.libShare)} of scenes`)}</div></div>`).join("")}</div>` : ""}
+        <div class="d">${tc(`${pct(share)} 的${img ? "查看" : "播放"}来自 ${pct(r.libShare)} 的${img ? "图片" : "场景"}`, `${pct(share)} of ${noO ? U.plays : "O's"} from ${pct(r.libShare)} of ${U.many}`)}</div></div>`).join("")}</div>` : ""}
       <div class="ins-ww">
-        <nav class="ins-side">${side(tc("演员", "PERFORMER"), PERFORMER_TRAITS)}${side(tc("场景", "SCENE"), SCENE_TRAITS)}</nav>
+        <nav class="ins-side">${side(tc("演员", "PERFORMER"), PERFORMER_TRAITS)}${side(img ? tc("图片", "PICTURE") : tc("场景", "SCENE"), img ? IMAGE_TRAITS : SCENE_TRAITS)}</nav>
         <div class="ins-wbody">
-          ${!dim.scene ? genderChips(m, "you", "wgender", worksGender(m), "gr", tc("演员性别", "Scenes with")) : ""}
+          ${!dim.scene ? genderChips(m, "you", "wgender", worksGender(m), "gr", tc("演员", "Performers")) : ""}
           <div class="ins-lr ins-axis"><span></span><span class="l">${esc(dimLabel(dim))}${sort === "order" ? tc(" · 按顺序", " · in order") : sort === "size" ? tc(" · 最大在前", " · biggest first") : tc(" · 最强在前", " · strongest first")}</span>
-            <div class="ax"><span>¼×</span><span>1×</span><span>4×</span></div><span class="nums">${tc(`你的 ${what} · 库`, `your ${what} · library`)}</span><span>lift</span></div>
-          <div class="ins-well" style="--c:var(--${color})">${rowsHtml || `<div class="ins-empty">${tc(`暂时没有可供对比的${esc(dimLabel(dim))}${R.hidden ? "；所有分组都太小" : ""}。`, `Nothing to compare yet for ${esc(dim.label.toLowerCase())}${R.hidden ? "; the groups are all small" : ""}.`)}</div>`}</div>
+            <div class="ax"><span>¼×</span><span>1×</span><span>4×</span></div><span class="nums">${tc(`你的 ${what} · 库`, `your ${what} · ${U.libShort}`)}</span><span>lift</span></div>
+          <div class="ins-well" style="--c:var(--${color})">${rowsHtml || `<div class="ins-empty">${tc(reading ? "正在从 Stash 读取图片…" : `暂时没有可供对比的${esc(dimLabel(dim))}${R.hidden ? "；所有分组都太小" : ""}。`, reading ? "Reading the pictures from Stash…" : `Nothing to compare yet for ${esc(dim.label.toLowerCase())}${R.hidden ? "; the groups are all small" : ""}.`)}</div>`}</div>
           ${!R.enough ? `<div class="ins-note">${tc(`目前的 ${cw} 还不够判断：lift 需要全库至少 ${LIFT_TOT_MIN} 次。`, `Not enough ${cw} to tell yet: a lift needs ${LIFT_TOT_MIN} in all.`)}</div>`
             : R.unsure ? `<div class="ins-note">${tc(`${plural(R.unsure, "group")}的 ${cw} 太少，无法判断（至少 ${LIFT_ROW_MIN} 次），其 lift 显示为「太少」，不参与排名。`, `${plural(R.unsure, "group")} with too few ${cw} to tell (${LIFT_ROW_MIN} at least) ${R.unsure === 1 ? "says" : "say"} "few" and ${R.unsure === 1 ? "has" : "have"} no rank.`)}</div>` : ""}
-          <div class="ins-note">${R.hidden ? tc(`已隐藏 ${plural(R.hidden, "small group")}（少于 ${fmtN(R.minScenes)} 个场景，或播放太少不足以判断）。<button class="ins-chip" data-set="you.small=true">显示</button>`, `${plural(R.hidden, "small group")} hidden (under ${fmtN(R.minScenes)} scenes, or too little played to say). <button class="ins-chip" data-set="you.small=true">show them</button>`)
-            : y.small && R.small ? tc(`已显示 ${plural(R.small, "small group")}（少于 ${fmtN(R.minScenes)} 个场景，或播放太少不足以判断）。<button class="ins-chip" data-set="you.small=false">隐藏</button>`, `${plural(R.small, "small group")} shown (under ${fmtN(R.minScenes)} scenes, or too little played to say). <button class="ins-chip" data-set="you.small=false">hide them</button>`) : ""}</div>
+          ${R.unknown ? `<div class="ins-note">${tc(`${esc(dimLabel(dim))}：有 ${plural(R.unknown, U.one)}未注明，已排除在对比之外。`, `${esc(dim.label)}: unknown on ${plural(R.unknown, U.one)}, left out of the comparison.`)}</div>` : ""}
+          <div class="ins-note">${R.hidden ? tc(`已隐藏 ${plural(R.hidden, "small group")}（少于 ${plural(R.minScenes, U.one)}，或${img ? "查看" : "播放"}太少不足以判断）。<button class="ins-chip" data-set="you.small=true">显示</button>`, `${plural(R.hidden, "small group")} hidden (under ${plural(R.minScenes, U.one)}, or too little ${U.played} to say). <button class="ins-chip" data-set="you.small=true">show them</button>`)
+            : y.small && R.small ? tc(`已显示 ${plural(R.small, "small group")}（少于 ${plural(R.minScenes, U.one)}，或${img ? "查看" : "播放"}太少不足以判断）。<button class="ins-chip" data-set="you.small=false">隐藏</button>`, `${plural(R.small, "small group")} shown (under ${plural(R.minScenes, U.one)}, or too little ${U.played} to say). <button class="ins-chip" data-set="you.small=false">hide them</button>`) : ""}</div>
         </div>
       </div>`);
   }
@@ -5684,7 +6599,7 @@
                                      go: S([{ type: "studios", modifier: "IS_NULL", value: { items: [], excluded: [], depth: 0 } }], "filesize") });
     list.sort((a, b) => b.size - a.size);
     const total = Math.max(1, list.reduce((a, x) => a + x.size, 0));
-    const shown = list.slice(0, f.spaceAll ? 40 : 15), rest = list.slice(shown.length);
+    const shown = list.slice(0, Number(f.spaceN) || 15), rest = list.slice(shown.length);
     const max = Math.max(1, ...shown.map((x) => x.size));
     const rowsHtml = shown.map((x) => `<div class="ins-sr${x.go ? " click" : ""}" ${x.go ? `data-go="${esc(x.go)}"` : ""}
       data-tip="${esc(tc(`${x.name}${x.sub ? ` (${x.sub})` : ""}\n${fmtBytes(x.size)} · ${pct(x.size / total)}\n${plural(x.n, "scene")} · 平均每个 ${fmtBytes(x.size / Math.max(1, x.n))}`,
@@ -5698,8 +6613,8 @@
       right: ["studio", "network", "codec", "resolution"].map((k) => chipFor("files", "space", k, spaceLabels[k], "cy")).join(""),
       sub: tc(`${fmtBytes(total)} 合计，从大到小。点一个可按文件大小列出它的场景。`, `${fmtBytes(total)} in all, largest first. Click one to list its scenes by file size.`) },
       `<div class="ins-well" style="--c:var(--cy)">${rowsHtml}</div>` +
-      (rest.length ? `<div class="ins-note">${tc(`另有 ${fmtN(rest.length)} 个 · ${fmtBytes(restSize)}（${pct(restSize / total)}）`, `+ ${fmtN(rest.length)} more · ${fmtBytes(restSize)} (${pct(restSize / total)})`)} ${f.spaceAll || list.length <= 15 ? "" : `<button class="ins-chip" data-set="files.spaceAll=true">${tc("再显示 25 个", "show 25 more")}</button>`}</div>`
-        : f.spaceAll && list.length > 15 ? `<div class="ins-note"><button class="ins-chip" data-set="files.spaceAll=false">${tc("收起", "show fewer")}</button></div>` : ""));
+      (rest.length ? `<div class="ins-note">${tc(`另有 ${fmtN(rest.length)} 个 · ${fmtBytes(restSize)}（${pct(restSize / total)}）`, `+ ${fmtN(rest.length)} more · ${fmtBytes(restSize)} (${pct(restSize / total)})`)} ${moreBtn("files.spaceN", shown.length, list.length)}</div>`
+        : list.length > 15 ? `<div class="ins-note"><button class="ins-chip" data-set="files.spaceN=15">${tc("收起", "show fewer")}</button></div>` : ""));
   }
 
   // ── Probably wrong (shared by Actions and the Health hero) ───────────────
@@ -5717,14 +6632,16 @@
       { n: fs.noFile, icon: "alert", c: "re", title: tc("没有文件的场景", "Scenes with no file"), sub: tc("文件在 Stash 之外被移动或删除了；扫一次或清理一下就能解决。", "The file was moved or deleted outside Stash; a scan or clean sorts it out"),
         go: S([{ type: "file_count", modifier: "EQUALS", value: { value: 0 } }]) },
       { n: new Set(conflicts.map((x) => x.s.id)).size, icon: "alert", c: "re", title: tc("日期早于演员年满 18 岁的场景", "Scenes dated before a performer turned 18"), sub: tc("几乎总是生日或场景日期填错了（笔误；只有没有拍摄日期时才参考重发版日期）。", "Nearly always a wrong birthdate or a wrong scene date (a typo; a re-release's date counts only without a production date)"),
-        more: conflicts.length, pills: conflicts.slice(0, 10).map((x) => ({ label: `${x.s.title} · ${x.p.name}, ${x.age}`, go: `/scenes/${x.s.id}` })) },
+        k: "young", list: conflicts, pill: (x) => ({ label: `${x.s.title} · ${x.p.name}, ${x.age}`, go: `/scenes/${x.s.id}` }) },
       { n: twins.length, icon: "users", c: "re", title: tc("同名的演员", "Performers with the same name"), sub: tc("多半是同一个人被添加了两次；Stash 可以合并。", "Probably one person added twice; Stash can merge them"),
-        pills: twins.slice(0, 12).map((g) => ({ label: `${g[0].name} ×${g.length}`, go: `/performers?q=${encodeURIComponent(g[0].name)}` })) },
+        k: "twins", list: twins, pill: (g) => ({ label: `${g[0].name} ×${g.length}`, go: `/performers?q=${encodeURIComponent(g[0].name)}` }) },
       { n: future.length, icon: "calendar", c: "ye", title: future.some((s) => s.pdate && s.pdate.slice(0, 10) > today) ? tc("发行或拍摄日期在未来", "Release or production date in the future") : tc("发行日期在未来", "Release date in the future"),
         sub: tc("预热发行日期没问题；笔误不是。", "Pre-release dates are fine; typos are not"),
         // the list opened is the release dates; future production dates as pills
-        pills: future.filter((s) => s.pdate && s.pdate.slice(0, 10) > today).slice(0, 10).map((s) => ({ label: tc(`${s.title} · 拍摄于 ${s.pdate.slice(0, 10)}`, `${s.title} · made ${s.pdate.slice(0, 10)}`), go: `/scenes/${s.id}` })),
+        k: "future", list: future.filter((s) => s.pdate && s.pdate.slice(0, 10) > today), pill: (s) => ({ label: tc(`${s.title} · 拍摄于 ${s.pdate.slice(0, 10)}`, `${s.title} · made ${s.pdate.slice(0, 10)}`), go: `/scenes/${s.id}` }),
         go: S([{ type: "date", modifier: "GREATER_THAN", value: { value: today } }], "date", "asc") },
+      { n: m.get("epoch", () => m.scenes.filter((s) => isEpoch(s.date)).length), icon: "calendar", c: "ye", title: tc("发行日期是 1970 年 1 月 1 日", "Release date 1 January 1970"),
+        sub: tc("这是计算机的空日期，并非发行日期；不计入图表", "A computer's empty date, not a release; left out of the charts"), go: S([{ type: "date", modifier: "EQUALS", value: { value: "1970-01-01" } }]) },
       // 2.15.0 (checked against Stash's source): 0.32's tag scene_count is a
       // HierarchicalCountInput, and with no depth Stash counts the tag's own
       // scenes only (no sub-tags); its list page's criterion is a plain number
@@ -5744,7 +6661,7 @@
         const E = m.get("emptyStudios", () => emptyStudios(m.studios, m.scenes));
         return { n: E.empty.length, icon: "studio", c: "tx2", title: tc("没有场景的工作室", "Studios with no scenes"),
           sub: tc(`自身没有场景，其下子工作室也没有；若是特意保留，就没问题${E.networks ? `。另有 ${plural(E.networks, "network")} 个工作室只在子工作室里有场景，未计入` : ""}`, `None of their own and none in a sub-studio; fine if you keep them on purpose${E.networks ? `. ${plural(E.networks, "network")} with scenes only in their sub-studios left out` : ""}`),
-          more: E.empty.length, pills: E.empty.slice(0, 10).map((x) => ({ label: x.name || tc(`工作室 ${x.id}`, `Studio ${x.id}`), go: `/studios/${x.id}` })),
+          k: "studios", list: E.empty, pill: (x) => ({ label: x.name || tc(`工作室 ${x.id}`, `Studio ${x.id}`), go: `/studios/${x.id}` }),
           go: listUrl("/studios", [{ type: "scene_count", modifier: "EQUALS", value: { value: 0 } }, { type: "child_count", modifier: "EQUALS", value: { value: 0 } }], "name", "asc") };
       })()] : [{ n: c["st.noscenes"], icon: "studio", c: "tx2", title: tc("自身没有场景的工作室", "Studios with no scenes of their own"), sub: tc("往往是母网络，这没问题。", "Often a parent network, which is fine"),
         go: listUrl("/studios", [{ type: "scene_count", modifier: "EQUALS", value: { value: 0 } }], "name", "asc") }]),
@@ -5752,11 +6669,16 @@
     const open = checks.filter((x) => x.n > 0);
     return { open, clear: checks.filter((x) => !x.n), serious: open.filter((x) => x.c === "re" || x.c === "ye").reduce((a, x) => a + x.n, 0) };
   }
+  // 2.22.0 (review 2026-12-22, N10): "+217 more" was plain text with no way to them
+  const MORE_STEP = 40;
+  const moreBtn = (key, shown, all) => (all > shown ? `<button class="ins-chip" data-set="${key}=${shown + MORE_STEP}">${tc(`再显示 ${fmtN(Math.min(MORE_STEP, all - shown))} 个（共 ${fmtN(all - shown)} 个）`, `show ${fmtN(Math.min(MORE_STEP, all - shown))} more of ${fmtN(all - shown)}`)}</button>` : "");
+  // a check's pills: `list` and how one is written (`pill`); how many show is kept under its key
+  const pillN = (x) => Number(app.acts[`pn_${x.k}`]) || 10;
   const checkRow = (x) => `<div class="ins-chk${x.go ? " click" : ""}" ${x.go ? `data-go="${esc(x.go)}"` : ""}>
     <span class="ins-sq" style="--c:var(--${x.c})">${ic(x.icon)}</span>
     <div><div class="n">${esc(x.title)}</div><div class="sub">${esc(x.sub)}</div></div>
     <div class="v">${fmtN(x.n)}${x.go ? `<span class="ins-go">${ic("arrow")}</span>` : ""}</div>
-    ${x.pills && x.pills.length ? `<div class="more">${x.pills.map((p) => `<span class="ins-pill" data-go="${esc(p.go)}">${esc(p.label)}</span>`).join("")}${(x.more ?? x.n) > x.pills.length ? `<span class="ins-pill" style="cursor:default">${tc(`另有 ${fmtN((x.more ?? x.n) - x.pills.length)} 个`, `+${fmtN((x.more ?? x.n) - x.pills.length)} more`)}</span>` : ""}</div>` : ""}
+    ${x.list && x.list.length ? `<div class="more">${x.list.slice(0, pillN(x)).map(x.pill).map((p) => `<span class="ins-pill" data-go="${esc(p.go)}">${esc(p.label)}</span>`).join("")}${moreBtn(`acts.pn_${x.k}`, pillN(x), x.list.length)}</div>` : ""}
   </div>`;
 
   // ── Actions (2.2) ─────────────────────────────────────────────────────────
@@ -5782,7 +6704,9 @@
       if (on.length && a.merge && p.keep.raw && on.every((i) => i.s.raw)) {
         try { p.plan = mergePlan(p.keep.raw, on.map((i) => i.s.raw), null, { noO: !!(app.model && app.model.noO) }).text; } catch (e) { log(`Merge preview failed: ${e.message}`); }
       } else if (on.length && !a.merge) {
-        p.plan = tc(`保留 ${p.keep.title}。删除 ${on.length === 1 ? `${on[0].s.title} 及其文件` : `${on.length} 份副本及其文件`}；不转移任何内容。`, `Keeps ${p.keep.title}. Deletes ${on.length === 1 ? `${on[0].s.title} and its file` : `${on.length} copies and their files`}; nothing moves over.`);
+        const scr = on.some((i) => i.s.script);
+        p.plan = tc(`保留 ${p.keep.title}。删除 ${on.length === 1 ? `${on[0].s.title}${scr ? " 及其文件与 Funscript 脚本" : " 及其文件"}` : `${on.length} 份副本${scr ? "及其文件与 Funscript 脚本" : "及其文件"}`}；不转移任何内容。`,
+          `Keeps ${p.keep.title}. Deletes ${on.length === 1 ? `${on[0].s.title}${scr ? ", its file and its funscript" : " and its file"}` : `${on.length} copies${scr ? ", their files and their funscripts" : " and their files"}`}; nothing moves over.`);
       }
     }
     plans.sort((x, y) => (x.review ? 1 : 0) - (y.review ? 1 : 0) || y.items.reduce((n, i) => n + (i.on ? i.s.fsize : 0), 0) - x.items.reduce((n, i) => n + (i.on ? i.s.fsize : 0), 0));
@@ -5836,12 +6760,12 @@
       const run = a.run;
       // only a cleanup in progress locks the controls; a finished one does not
       const busy = !!(run && !run.finished) || scanning;
-      const seg = (k, l) => `<button class="${a.mode === k ? "on" : ""}" data-set="acts.mode=${k}" ${busy ? "disabled" : ""}>${l}</button>`;
-      const tog = (k, l) => `<button class="ins-tog${a[k] ? " on" : ""}" data-set="acts.${k}=${a[k] ? "false" : "true"}" ${busy ? "disabled" : ""}><i></i>${l}</button>`;
-      const item = (it, keep) => `<div class="ins-cp">${keep ? "<span></span>" : `<button class="ins-bx${it.on ? " on" : ""}" data-act="dtick" data-id="${esc(it.s.id)}" ${busy ? "disabled" : ""} aria-label="${tc("移除这份副本", "Remove this copy")}"></button>`}
+      const seg = (k, l) => `<button class="${a.mode === k ? "on" : ""}" aria-pressed="${a.mode === k}" data-set="acts.mode=${k}" ${busy ? "disabled" : ""}>${l}</button>`;
+      const tog = (k, l) => `<button class="ins-tog${a[k] ? " on" : ""}" aria-pressed="${!!a[k]}" data-set="acts.${k}=${a[k] ? "false" : "true"}" ${busy ? "disabled" : ""}><i></i>${l}</button>`;
+      const item = (it, keep) => `<div class="ins-cp">${keep ? "<span></span>" : `<button class="ins-bx${it.on ? " on" : ""}" data-act="dtick" data-id="${esc(it.s.id)}" ${busy ? "disabled" : ""} aria-pressed="${!!it.on}" aria-label="${tc("移除这份副本", "Remove this copy")}"></button>`}
         ${thumb(it.s)}<span class="t"><span class="ins-k ${keep ? "keep" : it.on ? "del" : "look"}">${keep ? tc("保留", "KEEP") : it.on ? tc("删除", "REMOVE") : tc("查看", "LOOK")}</span>
         <span class="ins-go" data-go="/scenes/${esc(it.s.id)}" style="color:var(--tx)">${esc(it.s.title)}</span>
-        <span class="m"> · ${esc(codecName(it.s.vc))} ${esc(resOf(it.s))} · ${fmtBytes(it.s.fsize)}${it.s.o && !m.noO ? ` · ${os(it.s.o)}` : ""}</span></span>
+        <span class="m"> · ${esc(codecName(it.s.vc))} ${esc(resOf(it.s))} · ${fmtBytes(it.s.fsize)}${it.s.o && !m.noO ? ` · ${os(it.s.o)}` : ""}${it.s.script ? ` · <b>funscript</b>` : ""}</span></span>
         <span class="v">${keep ? tc(`场景 ${esc(it.s.id)}`, `scene ${esc(it.s.id)}`) : it.on ? `<b style="color:var(--down)">${fmtBytes(it.s.fsize)}</b>` : tc("保留", "kept")}</span></div>
         ${!keep && it.why ? `<div class="pick">${esc(it.why)}${it.note ? ` <em>· ${esc(it.note)}</em>` : ""}</div>` : ""}`;
       const shown = D.plans.slice(0, a.showAll ? 400 : 25);
@@ -5885,10 +6809,10 @@
         ${card({ title: tc("还不是 HEVC 或 AV1", "Not HEVC or AV1 yet"), icon: "disk", c: "cy", id: "ins-a-hevc", right: `<b style="color:var(--hi)">${fmtN(ne.n)}</b>`,
           sub: tc(`${fmtBytes(ne.size)} 的文件；按这个媒体库常见的 HEVC/AV1 码率，它们大约只需 ${fmtBytes(ne.size - ne.gain)}。从收益最大的开始。给它们打标签，好让重编码工具（Tdarr、Unmanic）接手。`, `${fmtBytes(ne.size)} of files; at this library's usual HEVC/AV1 rates they would take about ${fmtBytes(ne.size - ne.gain)}. Biggest gain first. Tag them so a re-encoder (Tdarr, Unmanic) can pick them up.`) },
           con(ne.list.length ? ne.list.slice(0, 8).map((x) => sceneLine(x.s, `−${fmtBytes(x.gain)}`, "var(--cy)", ` · ${fmtMbps(bitrateOf(x.s))} Mbps`)).join("") : `<div class="ins-empty">${ic("check")} ${tc("每个文件都是 HEVC 或 AV1。", "Every file is HEVC or AV1.")}</div>`) +
-          (ne.n ? `<div class="ins-btns"><button class="ins-btn" data-act="reencode" data-n="100">${ic("tag")} ${tc(`给前 ${fmtN(Math.min(100, ne.n))} 个打「Re-encode」标签`, `Tag the top ${fmtN(Math.min(100, ne.n))} "Re-encode"`)}</button>
-            ${ne.n > 100 ? `<button class="ins-btn" data-act="reencode" data-n="all">${tc(`全部 ${fmtN(ne.n)} 个都打标签`, `Tag all ${fmtN(ne.n)}`)}</button>` : ""}
+          (ne.n ? `<div class="ins-btns"><button class="ins-btn" data-act="reencode" data-n="100" ${a.reBusy ? "disabled" : ""}>${ic("tag")} ${tc(`给前 ${fmtN(Math.min(100, ne.n))} 个打「Re-encode」标签`, `Tag the top ${fmtN(Math.min(100, ne.n))} "Re-encode"`)}</button>
+            ${ne.n > 100 ? `<button class="ins-btn${a.reArmed ? " armed" : ""}" data-act="reencode" data-n="all" ${a.reBusy ? "disabled" : ""}>${a.reArmed ? tc(`再点一次，给全部 ${fmtN(ne.n)} 个打标签`, `Click again to tag all ${fmtN(ne.n)}`) : tc(`全部 ${fmtN(ne.n)} 个都打标签`, `Tag all ${fmtN(ne.n)}`)}</button>` : ""}
             <span class="ins-go" data-go="${esc(S([{ type: "video_codec", modifier: "NOT_MATCHES_REGEX", value: "hevc|av1" }], "filesize"))}">${tc("在 Stash 中打开全部", "Open all in Stash")}${ic("arrow")}</span></div>` : "") +
-          (a.tagMsg ? `<div class="ins-note" style="color:var(--${a.tagErr ? "down" : "up"})">${esc(a.tagMsg)}</div>` : ""))}
+          (a.tagMsg ? `<div class="ins-note" style="color:var(--${a.tagErr ? "down" : "up"})">${esc(a.tagMsg)}${a.tagUndo ? ` <button class="ins-chip" data-act="reundo" ${a.reBusy ? "disabled" : ""}>${tc("撤销", "Undo")}</button>` : ""}</div>` : ""))}
         ${card({ title: tc("值得升级", "Worth upgrading"), icon: "up", c: "re", id: "ins-a-up", right: `<b style="color:var(--hi)">${fmtN(up.n)}</b>`,
           sub: tc(`低于 720p，或编码不是 HEVC、AV1、H264（${fmtBytes(up.size)}）。你观看最多的排在最前：这些换个好点的副本最值。`, `Below 720p, or in a codec other than HEVC, AV1 or H264 (${fmtBytes(up.size)}). The ones you watch most come first: a better copy of those is worth the most.`) },
           con(up.list.length ? up.list.slice(0, 8).map((s) => (m.noO ? sceneLine(s, s.plays ? `${s.plays}×` : "", "var(--cy)", "") : sceneLine(s, s.o ? `${s.o}${ic("drop")}` : "", "var(--otx)", s.o || s.plays ? tc(` · 播放 ${s.plays}×`, ` · played ${s.plays}×`) : ""))).join("") : `<div class="ins-empty">${ic("check")} ${tc("没有低于 720p 或编码较差的文件。", "Nothing below 720p or in a poor codec.")}</div>`) +
@@ -6160,7 +7084,7 @@
     const qbusy = !!(Q && Q.active);
     const reading = cards.some((c) => c.loading && !c.sum);
     const total = reading && !T.fix ? `<span class="ins-hubt0">${tc("正在读取各工具箱找到的内容…", "Reading what your toolkits found…")}</span>`
-      : T.fix ? tc(`<b>${fmtN(T.fix)}</b> 处可修复${T.oneClick ? `，其中 <b class="one">${fmtN(T.oneClick)}</b> 处一键完成` : ""}`, `<b>${fmtN(T.fix)}</b> ${T.fix === 1 ? "thing" : "things"} you can fix${T.oneClick ? `, <b class="one">${fmtN(T.oneClick)}</b> in one click` : ""}`)
+      : T.fix ? tc(`<b>${fmtN(T.fix)}</b> 处可修复${T.oneClick ? `，其中 <b class="one">${fmtN(T.oneClick)}</b> 处一键完成` : ""}${reading ? "，目前" : ""}`, `<b>${fmtN(T.fix)}</b> ${T.fix === 1 ? "thing" : "things"} you can fix${T.oneClick ? `, <b class="one">${fmtN(T.oneClick)}</b> in one click` : ""}${reading ? ", so far" : ""}`)
       : `<span class="ins-hubt0">${ic("check")} ${tc("你的工具箱没发现有需要修复的。", "Nothing to fix that your toolkits know of.")}</span>`;
     const qrow = (r) => {
       const c = H.cards.get(r.id) || { name: r.id };
@@ -6192,7 +7116,8 @@
   // in the browser (IndexedDB, beside the library) so the list is there the
   // next time Actions opens. Every removal reads its scenes again first, so
   // an old list can only skip a group, never remove the wrong file.
-  const DUP_KEY = "dups1";
+  // dups2 (2.22.0): a list from before does not say which copies have a funscript
+  const DUP_KEY = "dups2";
   function clockOf(ms) { const t = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; }
   async function scanDuplicates() {
     const a = app.acts;
@@ -6228,14 +7153,14 @@
   async function removeTicked() {
     const a = app.acts, D = dupState();
     a.skipped = new Map();
-    const work = D.plans.map((p) => ({ keep: p.keep, drops: p.items.filter((i) => i.on).map((i) => i.s) })).filter((w) => w.drops.length);
+    const work = D.plans.map((p) => ({ keep: p.keep, drops: p.items.filter((i) => i.on).map((i) => i.s), stay: p.items.filter((i) => !i.on).map((i) => i.s) })).filter((w) => w.drops.length);
     a.armed = false;
     a.run = { total: work.length, done: 0, ok: 0, files: 0, bytes: 0, errors: [], finished: false };
     render();
     const doneIds = new Set();
     for (const w of work) {
       try {
-        a.run.files += await removeCopies(w.keep, w.drops, a.merge);
+        a.run.files += await removeCopies(w.keep, w.drops, a.merge, w.stay);
         a.run.bytes += w.drops.reduce((n, s) => n + (s.fsize || 0), 0);
         a.run.ok += 1;
         w.drops.forEach((s) => doneIds.add(s.id));
@@ -6302,19 +7227,53 @@
     render();
   }
 
+  // 2.22.0 (review 2026-12-22, N8): "Tag all" can be most of a library, so it
+  // asks for a second click; and Undo takes the tag off exactly the scenes
+  // this added it to, also when it failed halfway.
   async function tagReencode(btn) {
-    const a = app.acts, ne = a._noteff;
-    const list = btn.dataset.n === "all" ? ne.list : ne.list.slice(0, 100);
+    const a = app.acts, ne = a._noteff, all = btn.dataset.n === "all", name = "Re-encode";
+    if (a.reBusy) return;
+    if (all && !a.reArmed) {
+      a.reArmed = Date.now(); render();
+      clearTimeout(a.reTimer);
+      a.reTimer = setTimeout(() => { if (a.reArmed) { a.reArmed = 0; if (app.tab === "actions") render(); } }, 6000);
+      return;
+    }
+    if (all && Date.now() - a.reArmed < ARM_MIN_MS) return;
+    a.reArmed = 0; a.reBusy = true; a.tagUndo = null;
+    const list = all ? ne.list : ne.list.slice(0, 100);
     btn.disabled = true;
-    try { await tagScenes(list.map((x) => x.s.id), "Re-encode"); a.tagMsg = tc(`已为 ${plural(list.length, "scene")}打上「Re-encode」标签。`, `Tagged ${plural(list.length, "scene")} "Re-encode".`); a.tagErr = false; }
-    catch (e) { a.tagMsg = tc(`未打标签：${e.message}`, `Not tagged: ${e.message}`); a.tagErr = true; RT.toast(a.tagMsg, "error", { id: "ins-tag" }); }
+    try {
+      const r = await tagScenes(list.map((x) => x.s.id), name, { track: true });
+      const had = list.length - r.added.length;
+      a.tagMsg = tc(`已为 ${plural(r.added.length, "scene")}打上「${name}」标签${had ? `（另有 ${fmtN(had)} 个本来就有）` : ""}。`, `Tagged ${plural(r.added.length, "scene")} "${name}"${had ? ` (${fmtN(had)} more had it already)` : ""}.`); a.tagErr = false;
+      if (r.added.length) a.tagUndo = { ids: r.added, tid: r.tagId, name };
+    } catch (e) {
+      const n = (e.added || []).length;
+      a.tagMsg = tc(`未打标签：${e.message}${n ? `（失败前已为 ${plural(n, "scene")}打上）` : ""}`, `Not tagged: ${e.message}${n ? ` (${plural(n, "scene")} tagged before it failed)` : ""}`); a.tagErr = true;
+      if (n) a.tagUndo = { ids: e.added, tid: e.tagId, name };
+      RT.toast(a.tagMsg, "error", { id: "ins-tag" });
+    }
+    a.reBusy = false;
+    render();
+  }
+  async function undoReencode(btn) {
+    const a = app.acts, u = a.tagUndo;
+    if (!u || a.reBusy) return;
+    a.reBusy = true; btn.disabled = true;
+    try {
+      await untagScenes(u.ids, u.tid);
+      a.tagUndo = null; a.tagErr = false;
+      a.tagMsg = tc(`已撤销：已从 ${plural(u.ids.length, "scene")}上移除「${u.name}」标签。`, `Undone: "${u.name}" is off the ${plural(u.ids.length, "scene")} it was put on.`);
+    } catch (e) { a.tagMsg = tc(`未能撤销：${e.message}`, `Not undone: ${e.message}`); a.tagErr = true; RT.toast(a.tagMsg, "error", { id: "ins-tag" }); }
+    a.reBusy = false;
     render();
   }
 
   async function runPhash(btn) {
     const a = app.acts;
     btn.disabled = true;
-    try { await generatePhashes(a._noPhashIds || []); a.phashMsg = tc("已在 Stash 的任务队列中启动。完成后重新读取。", "Started in Stash's task queue. Read again when it is done."); a.phashErr = false; }
+    try { await generatePhashes(a._noPhashIds || []); a.phashMsg = tc("已在 Stash 的任务队列中启动。完成后请点击顶部的「全部重新读取」。", "Started in Stash's task queue. When it is done, press Read everything again (at the top)."); a.phashErr = false; }
     catch (e) { a.phashMsg = tc(`未能启动：${e.message}`, `Not started: ${e.message}`); a.phashErr = true; RT.toast(a.phashMsg, "error", { id: "ins-phash" }); }
     render();
   }
@@ -6441,8 +7400,8 @@
     const ticks = [0, top / 2, top].filter((v) => v <= max * 1.001 || v === 0);
     const years = g.map((x, i) => ({ i, d: new Date(x.from) })).filter((x) => x.d.getMonth() === 0 || x.i === 0);
     const hit = g.map((x, i) => `<rect x="${(X(i) - step / 2).toFixed(1)}" y="0" width="${Math.max(2, step).toFixed(1)}" height="${H - padB}" fill="transparent"
-      data-tip="${esc(tc(`${fmtDate(x.from, { month: "long", year: "numeric" })}\n新增 ${fmtN(x.added)} · 共 ${fmtN(x.total)}\n当时占磁盘 ${fmtBytes(x.size)}`,
-                          `${fmtDate(x.from, { month: "long", year: "numeric" })}\n+${fmtN(x.added)} added · ${fmtN(x.total)} in all\n${fmtBytes(x.size)} on disk then`))}"/>`).join("");
+      data-tip="${esc(tc(`${fmtDate(x.from, { month: "long", year: "numeric" })}\n新增 ${fmtN(x.added)}${x.out ? ` · 删除 ${fmtN(x.out)}` : ""} · 共 ${fmtN(x.total)}\n当时占磁盘 ${fmtBytes(x.size)}`,
+        `${fmtDate(x.from, { month: "long", year: "numeric" })}\n+${fmtN(x.added)} added${x.out ? ` · −${fmtN(x.out)} deleted` : ""} · ${fmtN(x.total)} in all\n${fmtBytes(x.size)} on disk then`))}"/>`).join("");
     // 2.15.3 (IN3): the labels are HTML over the chart, not SVG text, which
     // preserveAspectRatio="none" squeezed on a narrow screen; a phone
     // scrolls the chart inside its own box
@@ -6459,7 +7418,7 @@
 
   function renderCollection(el) {
     const m = app.model, cs = app.col;
-    const g = m.get("growth", () => growth(m.scenes, m.now));
+    const g = m.get("growth", () => growth(m.scenes, m.now, m.gone));
     const tags = m.get("tags", () => tagCounts(m.scenes));
     const net = m.get("networks", () => networks(m.studios, m.scenes));
     // 2.14.0: "Female + male" counts only the pairs of one female and one male performer (shown when the library has both)
@@ -6511,12 +7470,12 @@
 
     el.innerHTML = `
       ${card({ title: tc("增长", "Growth"), icon: "trend", c: "gr",
-        sub: g.length ? tc(`${fmtN(N)} 个场景，自 ${fmtDate(g[0].from, { month: "long", year: "numeric" })} 起加入 · 过去一年平均每月 <b style="color:var(--hi)">${Math.round(avg12)}</b> 个${busiest ? ` · 最忙的月份是 ${fmtDate(busiest.from, { month: "short", year: "numeric" })}（+${fmtN(busiest.added)}）` : ""}${doubled !== null && doubled > 0 ? ` · 最近 ${plural(doubled, "month")}翻了一倍` : ""}`, `${fmtN(N)} scenes added since ${fmtDate(g[0].from, { month: "long", year: "numeric" })} · <b style="color:var(--hi)">${Math.round(avg12)}</b> a month over the last year${busiest ? ` · busiest month ${fmtDate(busiest.from, { month: "short", year: "numeric" })} (+${fmtN(busiest.added)})` : ""}${doubled !== null && doubled > 0 ? ` · doubled in the last ${plural(doubled, "month")}` : ""}`) : "" },
+        sub: g.length ? tc(`${fmtN(N)} 个场景，自 ${fmtDate(g[0].from, { month: "long", year: "numeric" })} 起加入 · 过去一年平均每月 <b style="color:var(--hi)">${fmtN(Math.round(avg12))}</b> 个${busiest ? ` · 最忙的月份是 ${fmtDate(busiest.from, { month: "short", year: "numeric" })}（+${fmtN(busiest.added)}）` : ""}${doubled !== null && doubled > 0 ? ` · 最近 ${plural(doubled, "month")}翻了一倍` : ""}`, `${fmtN(N)} scenes added since ${fmtDate(g[0].from, { month: "long", year: "numeric" })} · <b style="color:var(--hi)">${fmtN(Math.round(avg12))}</b> a month over the last year${busiest ? ` · busiest month ${fmtDate(busiest.from, { month: "short", year: "numeric" })} (+${fmtN(busiest.added)})` : ""}${doubled !== null && doubled > 0 ? ` · doubled in the last ${plural(doubled, "month")}` : ""}`) : "" },
         g.length ? growthChart(g) + `<div style="margin-top:12px">${barChart(recent, { c: "gr", height: 90 })}</div><div class="ins-note">${tc("按月新增，最近 24 个月。点一个月可列出当时加入的内容。", "Added per month, last 24. Click a month to list what came in.")}</div>` : `<div class="ins-empty">${tc("没有加入日期。", "No added dates.")}</div>`)}
       <div class="ins-grid">
         ${card({ title: tc("热门标签", "Top tags"), icon: "tag", c: "gr", sub: tc("每个标签对应的场景数。点一个看看它常和什么一起出现。", "Scenes with each tag. Click one to see what goes with it.") },
           `<div class="ins-scroll" style="max-height:470px">${rows(tags.slice(0, 40).map((t) => ({ labelHtml: `<span style="${tagSel && t.id === tagSel.id ? "color:var(--hi);font-weight:600" : ""}">${esc(t.name)}</span>`,
-            value: t.n, text: `${fmtN(t.n)} <small>${pct(t.n / Math.max(1, N))}</small>`, color: tagSel && t.id === tagSel.id ? "var(--sx-gr-tx)" : "var(--gr)",
+            value: t.n, text: `${fmtN(t.n)} <small>${pctLess(t.n / Math.max(1, N))}</small>`, color: tagSel && t.id === tagSel.id ? "var(--sx-gr-tx)" : "var(--gr)",
             set: `col.tag=${t.id}`, tip: tc(`${t.name}：${plural(t.n, "scene")}`, `${t.name}: ${plural(t.n, "scene")}`) })), { lw: "minmax(110px,170px)", vw: "100px" })}</div>`)}
         ${card({ title: tagSel ? tc(`常与 ${esc(tagSel.name)} 一同出现`, `Goes with ${esc(tagSel.name)}`) : tc("常与…一同出现", "Goes with"), icon: "link", c: "gr",
           right: tagSel ? go(S([{ type: "tags", modifier: "INCLUDES", value: items(tagSel.id, tagSel.name) }]), tc(`${fmtN(tagSel.n)} 个场景`, `${fmtN(tagSel.n)} scenes`)) : "",
@@ -6670,22 +7629,22 @@
     const sceneById = m.get("sceneById", () => new Map(m.scenes.map((s) => [s.id, s])));
 
     // 2: your movies, ranked
-    const rank = choice("mrank", mv.rank, noO, MOVIE_CHOICES);
+    const rank = choice("mrank", mv.rank, noO, isZh() ? MOVIE_CHOICES_ZH : MOVIE_CHOICES);
     const ranked = rankMovies(M.movies, rank), list = ranked.slice(0, mv.more ? 50 : 10);
     const rmax = list.length ? movieValue(list[0], rank) : 1;
     const rtext = (x) => (rank === "watch" ? fmtDur(x.watch) : rank === "o" ? fmtN(x.o) : `${fmtN(x.plays)}×`);
-    const rchips = choices("mrank", noO, MOVIE_CHOICES).map(([v, label]) =>
-      `<button class="ins-chip${rank === v ? " on" : ""}" style="--c:var(--pu)" data-set="mv.rank=${v}">${label}</button>`).join("");
+    const rchips = choices("mrank", noO, isZh() ? MOVIE_CHOICES_ZH : MOVIE_CHOICES).map(([v, label]) =>
+      `<button class="ins-chip${rank === v ? " on" : ""}" aria-pressed="${rank === v}" style="--c:var(--pu)" data-set="mv.rank=${v}">${label}</button>`).join("");
     const lastLine = (x) => (x.last ? tc(`上次观看 ${ago(x.last)}`, `last watched ${ago(x.last)}`) : tc("还没看过", "not watched yet"));
 
     // 4: how far each is watched
     const Wt = M.watching, wN = Wt.finished.length + Wt.part.length + Wt.never.length;
     const wSegs = [["finished", tc("已看完", "Finished"), "gr"], ["part", tc("看了一部分", "Part watched"), "ye"], ["never", tc("还没开始", "Never started"), "tx3"]];
     const wList = (key) => {
-      const all = Wt[key], shown = all.slice(0, 3);
+      const all = Wt[key], shown = all.slice(0, Number(mv[`wn_${key}`]) || 3);
       return shown.map((x) => movieRow(x, { text: "", sub: key === "part" ? tc(`${fmtN(x.played)} / ${plural(x.owned, "scene")} 已播放`, `${fmtN(x.played)} of ${plural(x.owned, "scene")} played`)
         : key === "finished" ? `${plural(x.owned, "scene")} · ${lastLine(x)}` : `${plural(x.owned, "scene")}${x.created ? tc(` · 加入于 ${ago(x.created)}`, ` · added ${ago(x.created)}`) : ""}` })).join("") +
-        (all.length > shown.length ? `<div class="ins-note" style="margin:2px 0 0 40px">${tc(`另有 ${plural(all.length - shown.length, "movie")}`, `+ ${fmtN(all.length - shown.length)} more`)}</div>` : "");
+        (all.length > shown.length ? `<div class="ins-note" style="margin:2px 0 0 40px">${moreBtn(`mv.wn_${key}`, shown.length, all.length)}</div>` : "");
     };
 
     // 3: numbering
@@ -6697,7 +7656,7 @@
     const Y = movieYears(M.movies);
     const yBars = Y.bars.map((b) => ({ label: b.label, value: b.n, tip: tc(`${Y.unit === "decade" ? `${b.label} 年代` : b.label}：${plural(b.n, "movie")}`, `${Y.unit === "decade" ? `The ${b.label}` : b.label}: ${plural(b.n, "movie")}`),
       click: b.n ? () => navigate(G([{ type: "date", modifier: "BETWEEN", value: { value: `${b.from}-01-01`, value2: `${b.to}-12-31` } }], "date")) : null }));
-    const topStudios = M.studios.slice(0, 12);
+    const topStudios = M.studios.slice(0, Number(mv.studiosN) || 12);
 
     // 7: chapters
     const C = M.chapters, cN = C.files.length;
@@ -6747,7 +7706,7 @@
           (topStudios.length ? rows(topStudios.map((s) => ({ label: s.name, value: s.n, text: fmtN(s.n), color: "var(--gr)",
             go: G([{ type: "studios", modifier: "INCLUDES", value: items(s.id, s.name) }], "date", "desc"), tip: tc(`${s.name}：${plural(s.n, "movie")}`, `${s.name}: ${plural(s.n, "movie")}`) })), { lw: "minmax(120px,220px)", vw: "48px" })
             : `<div class="ins-empty">${tc("还没有影片有工作室。", "No movie has a studio yet.")}</div>`) +
-          `<div class="ins-note">${M.studios.length > topStudios.length ? tc(`另有 ${plural(M.studios.length - topStudios.length, "more studio")}。`, `+ ${plural(M.studios.length - topStudios.length, "more studio")}. `) : ""}${M.noStudio ? tc(`${plural(M.noStudio, "movie")}没有工作室。`, `${plural(M.noStudio, "movie")} without a studio.`) : ""}</div>`)}
+          `<div class="ins-note">${M.studios.length > topStudios.length ? `${moreBtn("mv.studiosN", topStudios.length, M.studios.length)} ` : ""}${M.noStudio ? tc(`${plural(M.noStudio, "movie")}没有工作室。`, `${plural(M.noStudio, "movie")} without a studio.`) : ""}</div>`)}
         ${card({ title: tc("章节", "Chapters"), icon: "flag", c: "gr", right: tkGo("chapters", tc("打开「章节」标签页", "Open the Chapters tab")),
           sub: tc("整部影片的文件（时长一小时以上，属于某部影片）以及 Movies Toolkit 是否已为它们设好章节。", "Full-movie files (an hour or more, in a movie) and whether Movies Toolkit has set their chapters.") },
           (cN ? `<div class="ins-stats" style="margin:0 0 6px"><span><b>${fmtN(cN)}</b>${tc("整部影片的文件", "full-movie files")}</span><span><b style="color:var(--gr)">${fmtN(C.with.length)}</b>${tc("已设章节", "with chapters")}</span>
@@ -6768,12 +7727,17 @@
 
   // 2.16.1 (design audit): on a phone the tabs are one row that scrolls sideways (THEME); the picked
   // tab is scrolled to the middle of it after each draw, so a tab past the edge is never picked unseen
+  // 2.20.0: and the side with more tabs fades (data-fade "l", "r" or "lr", Movies' tabsInView); the strip
+  // is new on every draw, so each one gets its own scroll listener once
   function tabInView(root) {
     try {
       const on = root.querySelector(".ins-tab.on"), strip = on && on.parentNode;
       if (!strip || !(strip.scrollWidth > strip.clientWidth)) return;
       const s = strip.getBoundingClientRect(), t = on.getBoundingClientRect();
       strip.scrollLeft += (t.left - s.left) - (s.width - t.width) / 2;
+      const fade = () => { strip.dataset.fade = (strip.scrollLeft > 2 ? "l" : "") + (strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2 ? "r" : ""); };
+      fade();
+      strip.addEventListener("scroll", fade, { passive: true });
     } catch (_) {}
   }
 
@@ -6820,8 +7784,21 @@
     onClick(ev);
   }
 
+  // 2.22.0 (N2): a bar is 6 px wide on a phone: a tap in a chart takes the
+  // nearest one that opens something. rects: [{l, r}] of those bars.
+  function nearestBar(rects, x, far = 24) {
+    let best = -1, d = far;
+    rects.forEach((b, i) => { const k = x < b.l ? b.l - x : x > b.r ? x - b.r : 0; if (k < d) { d = k; best = i; } });
+    return best;
+  }
+  function tappedBar(ev) {
+    const box = window.innerWidth < 576 && ev.target.closest && !ev.target.closest(".ins-bar[data-bar]") && ev.target.closest(".ins-chart");
+    if (!box || !(ev.clientX > 0)) return null;
+    const all = [...box.querySelectorAll(".ins-bar[data-bar]")];
+    return all[nearestBar(all.map((b) => { const q = b.getBoundingClientRect(); return { l: q.left, r: q.right }; }), ev.clientX)] || null;
+  }
   function onClick(ev) {
-    const t = ev.target.closest && ev.target.closest(ACT_SEL);
+    const t = tappedBar(ev) || (ev.target.closest && ev.target.closest(ACT_SEL));
     // the panel carries data-tab itself (for its colour): a click on blank
     // space would find it and act as a tab click (user report: blank areas
     // jumped the page to the top)
@@ -6843,6 +7820,8 @@
       // 2.11: kept between visits (forum: "can we perm enable this?")
       if (grp === "you" && key === "small") setPref("small", val);
       if (grp === "you" && key === "wgender") setPref("wgender", val);
+      // 2.21.0: What works for you on scenes or pictures, kept like the trait
+      if (grp === "you" && key === "wsrc") setPref("wsrc", val);
       // a different rule makes a different selection: hand ticks start over
       if (grp === "acts" && (key === "mode" || key === "sharp")) { app.acts.ticks = new Map(); app.acts.armed = false; }
       // a changed merge switch changes what the armed second click would do
@@ -6876,7 +7855,13 @@
       return;
     }
     if (t.dataset.act === "refresh") {
-      if (!app.acts.run || app.acts.run.finished) { app.acts = freshActs(); if (app.hub.at) { app.hub.at = 0; app.hub.force = true; } if (app.data) refresh(true); else load(); }
+      // 2.22.0 (review 2026-12-22, N9): only what changed; the Actions tab keeps its lists and ticks
+      if (!app.acts.run || app.acts.run.finished) { if (app.hub.at) { app.hub.at = 0; app.hub.force = true; } if (app.data) refresh(false); else load(); }
+      return;
+    }
+    if (t.dataset.act === "refreshall") {
+      if (app.syncing || app.loading || app.acts.reBusy || app.acts.state === "scanning") return;
+      if (!app.acts.run || app.acts.run.finished) { app.acts = freshActs(); if (app.hub.at) { app.hub.at = 0; app.hub.force = true; } refresh(true); }
       return;
     }
     if (t.dataset.act === "import") { importOStats(t); return; }
@@ -6902,6 +7887,7 @@
       removeTicked(); return;
     }
     if (t.dataset.act === "reencode") { tagReencode(t); return; }
+    if (t.dataset.act === "reundo") { undoReencode(t); return; }
     if (t.dataset.act === "phash") { runPhash(t); return; }
   }
 
@@ -6940,7 +7926,7 @@
       });
       app.config = saved;
       app.watch = parseWatch(saved.watch) || {};
-      app.model = buildModel(app.data, app.watch, app.lockdown, app.set, app.watchScenes);
+      app.model = buildModel(app.data, app.watch, app.lockdown, app.set, app.watchScenes, pictureOs(app.slideshow));
       render();
     } catch (e) {
       // 2.15.0: the suite's toast and words (was "Failed: <msg>" on the button)
@@ -6966,6 +7952,7 @@
       prefsFromServer(app.config.prefs);
       app.watch = parseWatch(app.config.watch) || {};
       app.watchScenes = parseWatch(app.config.watchScenes) || {};
+      app.pics = parsePics(app.config.pics) || app.pics;   // 2.21.0
       app.lockdown = parseLockdown(plugins && plugins.Lockdown);
       app.slideshow = plugins ? parseSlideshow(plugins[SLIDESHOW_ID]) : app.slideshow;
       let data = app.data || await cacheGet();
@@ -6973,9 +7960,11 @@
         app.model = null;
         app.progress = tc("正在读取你的媒体库…", "Reading your library…");
         render();
-        data = await loadLibrary((t) => { app.progress = t; const p = app.root?.querySelector(".ins-progress"); if (p) p.firstChild.textContent = t; });
+        data = await loadLibrary((t) => { app.progress = t; const p = app.root?.querySelector(".ins-progress"); if (p) p.firstChild.textContent = t; }, null, true);
+        // a read that went on from kept pages ends with the quick check (below)
+        fresh = !data.resumed;
+        delete data.resumed;
         cachePut(data);
-        fresh = true;
       }
       setData(data);
       checkOStats();
@@ -6991,7 +7980,7 @@
   }
   function setData(data) {
     app.data = data;
-    app.model = buildModel(data, app.watch, app.lockdown, app.set, app.watchScenes);
+    app.model = buildModel(data, app.watch, app.lockdown, app.set, app.watchScenes, pictureOs(app.slideshow));
   }
 
   // Brings what is shown up to date while it stays on screen: a check and
@@ -7032,7 +8021,7 @@
       const [plugins, installed] = await Promise.all([readPlugins(), readInstalled()]);
       applySettings(plugins ? plugins[PLUGIN_ID] || {} : null, true, installed, plugins);
       if (plugins) {
-        if (plugins[PLUGIN_ID]) { app.config = plugins[PLUGIN_ID]; app.watch = parseWatch(app.config.watch) || app.watch; app.watchScenes = parseWatch(app.config.watchScenes) || app.watchScenes; }
+        if (plugins[PLUGIN_ID]) { app.config = plugins[PLUGIN_ID]; app.watch = parseWatch(app.config.watch) || app.watch; app.watchScenes = parseWatch(app.config.watchScenes) || app.watchScenes; app.pics = parsePics(app.config.pics) || app.pics; app.pimg.oAt = 0; }
         app.lockdown = parseLockdown(plugins.Lockdown);
         app.slideshow = parseSlideshow(plugins[SLIDESHOW_ID]);
       }
@@ -7195,7 +8184,8 @@
   setInterval(() => {
     ticks += 1;
     trackTick();
-    if (ticks % 30 === 0) { try { localStorage.setItem(ALIVE, String(Date.now())); } catch (_) {} }
+    stashViewTick(Date.now());          // 2.21.0: Stash's image page and viewer (one look for .Lightbox)
+    if (ticks % 30 === 0) { try { localStorage.setItem(ALIVE, String(Date.now())); } catch (_) {} flushPics(); }
     if (ticks % 60 === 0) flushWatch();
     if (onStats()) mount(); else { hideTip(); statsWait = 0; }
   }, 1000);
@@ -7219,7 +8209,12 @@
   setTimeout(flushWatch, 5000);      // anything a closed tab left behind
   // 2.17.3: the seconds in memory are written before the tab is given up
   // (another tab then sends them), and whenever the tab is hidden
-  window.addEventListener("pagehide", () => { WK.save(); try { localStorage.setItem(ALIVE, "0"); } catch (_) {} });
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") WK.save(); });
+  // 2.21.0: the picture on screen is reported and the pictures waiting are kept the same way. Not sent
+  // from here: a closing tab is hidden first, and a send would take them off disk before its request is cut
+  // off; the 30 s tick sends them, or another tab does once this one is gone
+  window.addEventListener("pagehide", () => { WK.save(); stashViewEnd(); savePics(); try { localStorage.setItem(ALIVE, "0"); } catch (_) {} });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { WK.save(); stashViewEnd(); savePics(); } });
+  // 2.22.0: what the live test load needs from the parts set up after the hook above
+  if (window.__INSIGHTS_TEST_LIVE__) Object.assign(window.__InsightsTest, { app, pctLess, tagReencode, undoReencode, strongestPulls, buildModel, lockdownCard, calendarHtml, moreBtn, checkRow, FPS_LINK, barChart, hubHtml, renderAll, renderMovies });
   mount();
 })();
