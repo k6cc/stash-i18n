@@ -1,4 +1,4 @@
-> v0.10.1-1：基于 allisless0 的 Tasks Toolkit 插件（中文名「任务工具包」）的多语言（中/英）重构版，UI 文案跟随 Stash 界面语言；已同步上游 0.10.1（例程优先、Autopilot 填补空闲时间、Get set up 清单、设置改为最后一个标签页、按星期运行、只扫变化的文件夹、套件 toast 改为顶部胶囊并带关闭按钮；0.10 起后端按 UTF-8 读入 Stash 的入参，Windows 上不再乱码）。
+> v0.11.1-1：基于 allisless0 的 Tasks Toolkit 插件（中文名「任务工具包」）的多语言（中/英）重构版，UI 文案跟随 Stash 界面语言；已同步上游 0.11.1（Autopilot 会整理：打标签、补空字段、生成预览与封面、清理生成文件，配合 Archive Toolkit 时归档 Ready 场景且永不覆盖你写的内容；例程可复制；被 Stash 重启打断的例程在 6 小时内恢复时接着跑剩余步骤，否则页面提供「运行剩余步骤」；整目录移入时整目录扫描；共享 Suite Data 客户端更新）。
 
 # TasksToolkitI18n
 
@@ -43,7 +43,7 @@
 
 例程到点时，如果 Autopilot 正在做某项任务，该项会让路：正在跑的扫描、生成、Identify、Auto tag 或工具包的只读扫描会**停下，并在例程结束后接着跑**；写入类任务（备份、归档）先做完。
 
-Autopilot 只读取。Scenes Toolkit 的扫描可能会保存（它页面上开着 **Save by itself** 时），所以 Autopilot 会跳过它；想按定时运行，就把它放进例程。
+Autopilot 会新增和整理：打标签、补空字段、生成预览与封面、清理生成的文件，配合 Archive Toolkit 时还会**把 Ready 场景的文件移入媒体库**（在 Archive Toolkit 的历史里可撤销）。它永远不会覆盖你写好的内容；不想跑哪项，就在 **它会做什么** 列表里取消勾选。Scenes Toolkit 的扫描可能会保存（它页面上开着 **Save by itself** 时），所以 Autopilot 会跳过这一项；想按定时运行，就把它放进例程。
 
 **关闭**：Stash 交还给你。正在运行的任务会停下，Stash 队列里的扫描、生成、Identify、Auto tag 和工具包扫描会被清空；任何会写入你数据的任务（工具包保存、归档、撤销、优化、备份）会留到做完，Autopilot 自己的归档会在当前场景结束后停下。例程的任务永远不会被打断，你的例程仍按各自的时间运行。Stash 无法暂停任务，所以被停下的那项会在你重新打开时**先跑并跳过已完成的部分**。
 
@@ -80,11 +80,11 @@ Autopilot 只读取。Scenes Toolkit 的扫描可能会保存（它页面上开�
 - Scenes Toolkit 的只读计划：**plan missing performers**（0.11.0）、**find disagreements**（0.23.0）和 **plan links from another stash-box**（0.26.0；用它 Links 标签页上最后选择的 stash-box，否则用 FansDB）。它们读取每个已关联场景的 stash-box 记录并只列出；你在各自的标签页里核对并保存。仅限例程：Autopilot 与总览会跳过它们。
 - 其他插件提供的任务，例如 Downloads Toolkit 的 **Check downloads** 与 **Find releases**。
 
-**What Scan looks at**（含 Scan new files 的例程里）：整个媒体库，或只扫你列出的文件夹（比如一个 Downloads 文件夹；每个都必须在 Stash 的某个媒体库文件夹内）。**Only what is new since the last scan**：每次扫描前，Tasks 找出自上次以来有变化的文件夹，只把那些交给 Stash，在大媒体库上快得多。第一次会完整扫描一遍。若文件在原处被替换而所在文件夹没变，就会被漏掉，所以留一个偶尔扫整个媒体库的例程。
+**What Scan looks at**（含 Scan new files 的例程里）：整个媒体库，或只扫你列出的文件夹（比如一个 Downloads 文件夹；每个都必须在 Stash 的某个媒体库文件夹内）。**Only what is new since the last scan**：每次扫描前，Tasks 找出自上次以来有变化的文件夹，只把那些交给 Stash，在大媒体库上快得多。第一次会完整扫描一遍；整个移入的文件夹会整个扫描。若文件在原处被替换而所在文件夹没变，就会被漏掉，所以留一个偶尔扫整个媒体库的例程。
 
 例程可以这样运行：
 
-- **在 Stash 里（自行运行）**：Tasks 的调度器，是它的 Python 部分在 Stash 容器内启动的小后台进程，到点执行，无需打开浏览器。无需设置：打开任意 Stash 页面都会启动调度器（已在运行时立即应答），Stash 的「设置 → 任务」里的 **Start scheduler** 任务也会。每步之前等待 Stash 队列为空，然后跟踪到任务结束；Stash 不回应时会停止该次运行，并留下页面可显示的记录（「Last run in Stash ...」），步骤也会进历史。例程与总览会显示「Scheduler running since ... · next: Nightly tonight 02:00」，或显示「未运行」并带启动按钮。若例程的时间在调度器未运行时过去（比如 Stash 夜里重启），调度器重新启动后、迟到 6 小时以内仍会补跑；更晚则记为错过，等下一个时间。时间用浏览器的时区，在页面打开时交给调度器。
+- **在 Stash 里（自行运行）**：Tasks 的调度器，是它的 Python 部分在 Stash 容器内启动的小后台进程，到点执行，无需打开浏览器。无需设置：打开任意 Stash 页面都会启动调度器（已在运行时立即应答），Stash 的「设置 → 任务」里的 **Start scheduler** 任务也会。每步之前等待 Stash 队列为空，然后跟踪到任务结束；Stash 不回应时会停止该次运行，并留下页面可显示的记录（「Last run in Stash ...」），步骤也会进历史。例程与总览会显示「Scheduler running since ... · next: Nightly tonight 02:00」，或显示「未运行」并带启动按钮。若例程的时间在调度器未运行时过去（比如 Stash 夜里重启），调度器重新启动后、迟到 6 小时以内仍会补跑；更晚则记为错过，等下一个时间。被别的例程一直挡着的例程无论多晚仍会运行。被 Stash 重启打断的例程，若 6 小时内 Stash 恢复，会接着剩下的步骤继续；否则任务页会说明，并提供 **运行剩余步骤**。开着「重活只在夜间运行」时，夜间例程若只能等到白天轮到，它的重步骤会等到下一个夜晚。时间用浏览器的时区，在页面打开时交给调度器。
 - **本浏览器**：需要开着 Stash 标签页。到点时没有标签页打开，Tasks 会在你下次打开 Stash 时询问是否运行。若你的 Stash 有登录，长期没人操作的标签页会停止读取 Stash（见下），所以在你离开期间到点的例程会等待并在你回来时询问；想让它夜里照常跑，就改到「在 Stash 里」运行。
 
 唯一的限制：Stash 没有插件启动钩子，所以 Stash 或其容器重启后，调度器要等第一个打开的 Stash 页面。若 Stash 可能在没人打开页面时重启，例程页的 **Keep it running after restarts (optional)** 会给出用于 Unraid User Scripts 或 cron 的小脚本，每小时请求一次调度器。Stash 看不到「有场景播放」，所以该守卫只适用于浏览器例程；其他守卫对两者都生效。

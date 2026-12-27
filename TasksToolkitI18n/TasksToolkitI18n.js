@@ -30,7 +30,7 @@
   window.__TasksToolkitI18nLoaded = true;
 
   // ==================== i18n ====================
-  var PLUGIN_VERSION = '0.10.1-1';
+  var PLUGIN_VERSION = '0.11.1-1';
   var _intlLocale = '';
   var _afterLocale = [];        // locale 到达后要重绘的东西（导航入口、面板）
   function tc(zh, en) {
@@ -659,6 +659,34 @@
     if (i >= 0) d.routines[i] = { ...d.routines[i], takenDue: due || d.routines[i].takenDue || 0, cur: { run, at: now, ok: 0, failed: 0, of: items.length } };
     return items;
   }
+  // 0.11.0 (review 2026-12-22, J4): the steps a run in Stash did not get to (a restart cut it off and it does not go
+  // on by itself, or Stash stopped answering): { due, left, text } or null. As TasksToolkit.py rest_open: not when the
+  // routine was edited since, nor when the rest was run or left from here (restDue).
+  function restOf(r, runs) {
+    const x = runs && runs[r.id];
+    if (!x || !Array.isArray(x.left) || !x.left.length || (r.edited || 0) > (x.at || 0) || (r.restDue || 0) >= (x.due || 0)) return null;
+    if (x.result !== "failed" && !(x.result === "cut" && !(x.go && r.on && r.where === "server"))) return null;
+    const left = x.left.filter((k) => catOf(k));
+    return left.length ? { due: x.due, left, text: x.text || "" } : null;
+  }
+  function enqueueRest(d, id, rest, now) {
+    const r = d.routines.find((x) => x.id === id);
+    if (!r) return null;
+    r.restDue = rest.due;
+    enqueueRoutine(d, { ...r, steps: rest.left }, now, 0);
+    return d;
+  }
+  // 0.11.0 (J5): a deleted routine back where it was. Its last due counts as handled: the scheduler forgot what it
+  // ran of a routine that was gone, and would run this morning's again
+  function putBack(d, r, i, now) {
+    if (d.routines.some((x) => x.id === r.id)) return null;
+    d.routines.splice(Math.min(i, d.routines.length), 0, { ...r, skipDue: Math.max(r.skipDue || 0, r.sched.freq === "hand" ? 0 : lastDue(r.sched, now) || 0) });
+    return d;
+  }
+  function copyOf(r, now) {
+    const { last, cur, created, edited, takenDue, skipDue, restDue, ...rest } = JSON.parse(JSON.stringify(r));
+    return { ...rest, id: newId("t", now), name: tc(`${String(r.name || "例程").slice(0, 50)} 副本`, `${String(r.name || "Routine").slice(0, 50)} copy`) };
+  }
   function moveItem(wait, id, dir) {
     const i = wait.findIndex((x) => x.id === id), j = i + dir;
     if (i < 0 || j < 0 || j >= wait.length) return wait;
@@ -1166,6 +1194,8 @@
       '  case "$st" in',
       '    FAILED|CANCELLED) note step "$1" failed "Stash reports $st" "$job"; FAILED=$((FAILED + 1)); return 2 ;;',
       "  esac",
+      "  # Stash forgot the job (it restarted): how it ended is not known, so no job id goes with the note and no mark moves",
+      '  if [ -n "$job" ] && [ -z "$st" ]; then note step "$1" ok "result unknown: Stash no longer lists the job"; OK=$((OK + 1)); return 0; fi',
       '  note step "$1" ok "" "$job"; OK=$((OK + 1)); MORE="$more"; return 0',
       "}",
       "",
@@ -1354,7 +1384,7 @@
     if (o.idle) { const keep = !!(o.mine && o.cur); return { q: keep ? 30000 : Infinity, data: keep ? 5 * 60000 : Infinity }; }
     // 0.8.1 (Impeccable audit 2026-12-02: a jobQueue read every 3 s on an idle Stash, the page never quiet):
     // `quiet` (nothing runs or waits anywhere, nothing started lately) reads every 12 s
-    const q = !o.visible ? (o.mine && o.busy ? 30000 : Infinity) : o.mine || o.page ? (o.quiet ? 12000 : 0) : 10000;
+    const q = !o.visible ? (o.mine && o.busy ? 30000 : Infinity) : o.quiet ? 12000 : o.mine || o.page ? 0 : 10000;   // 0.11.0 (J5): the quiet pace in every tab
     const data = !o.mine ? Infinity : !o.visible ? 5 * 60000 : o.page ? (o.busy ? 10000 : 30000) : o.busy ? 15000 : 5 * 60000;
     return { q, data };
   }
@@ -1408,7 +1438,7 @@
   if (window.__TasksToolkitI18nTest) {
     window.__TasksToolkitI18nTestHooks = { navMissing, schedDays, WEEK, dayMatch, scanOpts, scanWords, inLibrary, extKits, extKey, EXT_SUB, tabOf, tabUrl, readEvery, idleAfter, idleNow, IDLE_MAX_MS, IDLE_MIN_MS, PLUGIN_VERSION, DATA_KEYS, CAT, Q, KITS, KIT_STEPS, stepServer, ORDER, catOf, stepName, safeOrder, safeIdentifyInput, idEndpoints, identifyRisks, ID_FIELDS, ID_FILTER,
       GUARDS, heavyJob, classifyDesc, inNight, gate, firstReady, parseHM, nextRun, lastDue, dueState, schedWords, cronLine, readData, writeData, normRoutine,
-      routineSteps, enqueue, enqueueRoutine, moveItem, pushHist, finishCur, histFilter, histCounts, timePerPlugin, lastOk, estimate, overview, recommend,
+      routineSteps, enqueue, enqueueRoutine, restOf, enqueueRest, putBack, copyOf, moveItem, pushHist, finishCur, histFilter, histCounts, timePerPlugin, lastOk, estimate, overview, recommend,
       applyRecommended, serverScript, stepBody, shSafe, kitServer, verAtLeast, autotagTitle, navPlan, shq, slugOf, fmtDur, fmtAgo, fmtWhen, HIST_MAX, GRACE_MS, LONG_MS, suiteData, lockFree,
       tickOn, nextTicks, serverHist, SCAN_STALE_MS, fmtNext, schedLine, keepAliveScript, AP_STEPS, apPollEvery, apPollDue, AP_POLL_MS, AP_SLOW_MS, apEvery, apNext, apState, apOffWords, jobLeft, leftWords, navInfo, jobName, starterRoutines, sheetEsc, apTaken, overviewScan, ROUTINE_AP, KIT_SAVES, RT };
     return;
@@ -1449,13 +1479,16 @@
     return r;
   }
   const JOB_FIELDS = "id status description progress startTime endTime addTime error subTasks";
+  const lostNote = () => tc("已结束，结果未知：Stash 不再列出该任务", "Ended, result unknown: Stash no longer lists the job");
   async function readQueue() {
     const d = await gql(`{ jobQueue { ${JOB_FIELDS} } }`);
     return (d && d.jobQueue) || [];
   }
+  // null: Stash no longer has the job (it restarted, or many ran since). 0.11.0 (review 2026-12-22, J3): some
+  // versions refuse such an id instead, so its queue is asked then; Stash not answering at all throws (ask again later)
   async function findJob(id) {
     try { const d = await gql(`query ($id: ID!) { findJob(input: { id: $id }) { ${JOB_FIELDS} } }`, { id: String(id) }); return d && d.findJob; }
-    catch (_) { return null; }
+    catch (_) { return (await readQueue()).find((j) => String(j.id) === String(id)) || null; }
   }
   const tms = (t) => { const x = t ? Date.parse(t) : NaN; return isNaN(x) ? 0 : x; };
   const conns = () => (window.StashSuite && window.StashSuite.toolkits) || {};
@@ -1597,7 +1630,7 @@
         return { id, present: on(id) && !!C[id], installed: on(id), version: S.kitVer[id] || "", lastScan: (o && o.lastScan) || 0, lastRuns: (o && o.lastRuns) || {},
           page: C[id] && C[id].page, items: (S.kits[id] && S.kits[id].items) || [] };
       }).concat(extList().map((x) => ({ id: x.id, ext: x, present: on(x.id), installed: on(x.id), version: S.kitVer[x.id] || "", lastScan: 0, lastRuns: {}, items: [] })));
-      const L = { scenes: d.all.count, nophash: d.nophash.count, nocover: d.nocover.count, idable: d.idable.count, unorg: d.unorg.count, recent: d.recent.count,
+      const L = { insights: on("Insights"), scenes: d.all.count, nophash: d.nophash.count, nocover: d.nocover.count, idable: d.idable.count, unorg: d.unorg.count, recent: d.recent.count,
         boxes: (d.configuration.general && d.configuration.general.stashBoxes) || [],
         libs: ((d.configuration.general && d.configuration.general.stashes) || []).map((x) => x && x.path).filter(Boolean), idDefaults: prev ? prev.idDefaults : null, kits,
         sd: { on: sdOn, lastBackup: (prev && prev.sd && prev.sd.lastBackup) || 0 }, autotag: prev ? prev.autotag : null, pending: prev ? {} : { autotag: true } };
@@ -1963,15 +1996,17 @@
     for (const j of S.queue) seen.set(String(j.id), j);
     for (const [id, j] of Array.from(seen)) {
       if (ids.has(id)) continue;
+      if (cur && String(cur.job) === id) { seen.delete(id); continue; }
+      let found;
+      try { found = await findJob(id); } catch (_) { continue; }   // Stash does not answer: asked again at the next look
       seen.delete(id);
-      if (cur && String(cur.job) === id) continue;
-      const f = (await findJob(id)) || j;
+      const f = found || j;
       const result = f.status === "FAILED" ? "failed" : f.status === "CANCELLED" ? "stopped" : "ok";
       const start = tms(f.startTime) || tms(f.addTime), end = tms(f.endTime) || Date.now();
       await save((d) => {
         if (d.history.some((e) => e.job === id && Math.abs((e.start || 0) - start) < 120000)) return null;
         d.history = pushHist(d.history, { id: newId("h"), k: classifyDesc(f.description) || "other", label: String(f.description || "Stash job").slice(0, 80),
-          src: { t: "elsewhere", name: "Stash" }, start, end, result, note: f.error ? String(f.error).slice(0, 200) : "", job: id });
+          src: { t: "elsewhere", name: "Stash" }, start, end, result, note: f.error ? String(f.error).slice(0, 200) : found ? "" : lostNote(), job: id });
         return d;
       }).catch((e) => saveFailed("written to History", String(f.description || tc("一个 Stash 任务", "a Stash job")).slice(0, 60), e));
     }
@@ -1995,13 +2030,15 @@
     }
     const q = S.queue.find((j) => String(j.id) === String(c.job));
     if (q) { S.curJob = q; return; }
-    const f = await findJob(c.job);
+    let f;
+    try { f = await findJob(c.job); } catch (_) { return; }   // Stash does not answer: asked again at the next look
     S.curJob = f;
     if (f && (f.status === "RUNNING" || f.status === "READY" || f.status === "STOPPING")) return;
     if (f && f.status === "FAILED") return end(c, "failed", f.error || "Stash reports it failed");
     if (f && f.status === "CANCELLED") return end(c, "stopped", c.stopAsked ? "Stopped by you" : "Stopped in Stash");
+    // 0.11.0 (J3): a job Stash lost (it restarted) may not have reached every file: the Scan's and Auto tag's marks stay
+    if (!f) return end({ ...c, atJob: "", scJob: "" }, "ok", lostNote());
     if (c.atJob && c.atMore && await nextAutotagPart(c)) return;
-    if (!f) return end(c, "ok", "Stash no longer lists the job");
     return end(c, "ok", "");
   }
   // 0.3.0: a split Auto tag: this part ended well, so the server part marks
@@ -2124,6 +2161,15 @@
       toast(tc("已加入队列；它的步骤会逐个发送给 Stash。", "Queued here; its steps go to Stash one at a time."), "done");
       tick();
     } catch (e) { toast(tc(`未加入队列：${e.message}`, `Not queued: ${e.message}`), "error"); }
+  }
+  async function runRest(id, run) {
+    const r0 = S.data.routines.find((x) => x.id === id), rest = r0 && restOf(r0, (S.sched || {}).runs);
+    if (!rest) return;
+    try {
+      await save((d) => { if (run) return enqueueRest(d, id, rest, Date.now()); const r = d.routines.find((x) => x.id === id); if (!r) return null; r.restDue = rest.due; return d; });
+      if (run) toast(tc(`已把「${r0.name}」剩余的 ${plural(rest.left.length, "step")} 加入队列，会逐个发送给 Stash。`, `${plural(rest.left.length, "step")} left of ${r0.name} queued here; ${rest.left.length === 1 ? "it goes" : "they go"} to Stash one at a time.`), "done");
+      render(); tick();
+    } catch (e) { toast(tc(`${run ? "未加入队列" : "未保存"}：${e.message}`, `Not ${run ? "queued" : "saved"}: ${e.message}`), "error"); }
   }
   async function skipDue(id, due) {
     try { await save((d) => { const r = d.routines.find((x) => x.id === id); if (!r) return null; r.skipDue = due; return d; }); S.missed = S.missed.filter((m) => m.id !== id); render(); }
@@ -2301,10 +2347,16 @@
     return `<div class="tt-banner tt-quiet" role="status">${ic("pause")}<span class="tt-grow">${why}${tc("；这样 Stash 的登录才能按「最大会话时长」到期。动一下鼠标或按任意键即恢复读取。", "; that lets Stash's login end after its Maximum session age. Move the mouse or press a key to read again.")}</span></div>`;
   }
   function missedHtml(now) {
-    if (!S.missed.length || !S.data) return "";
-    return S.missed.map((m) => `<div class="tt-banner">${ic("warn")}<span class="tt-grow"><b>${esc(m.name)}</b>${tc(` 应于 ${esc(fmtWhen(m.due, now))} 运行，但当时没有打开 Stash 标签页。`, ` was due ${esc(fmtWhen(m.due, now))}, but no Stash tab was open.`)}</span>
+    if (!S.data) return "";
+    // 0.11.0 (J4): a run in Stash that broke off says so, with its steps left
+    const runs = (S.sched || {}).runs;
+    const rest = S.data.routines.map((r) => [r, restOf(r, runs)]).filter(([, x]) => x).map(([r, x]) => `<div class="tt-banner">${ic("warn")}<span class="tt-grow"><b>${esc(r.name)}</b>${tc(` 未完成${x.text ? `：${esc(x.text)}` : ""}。剩余：${esc(x.left.map(stepName).join("、"))}。`, ` did not finish${x.text ? `: ${esc(x.text)}` : ""}. Left: ${esc(x.left.map(stepName).join(", "))}.`)}</span>
+      <button class="tt-btn tt-sm tt-go" data-a="runrest" data-id="${esc(r.id)}">${ic("play")}${tc("运行剩余步骤", "Run the rest")}</button>
+      <button class="tt-btn tt-sm" data-a="leaverest" data-id="${esc(r.id)}">${tc("暂不处理", "Leave it")}</button></div>`).join("");
+    return rest + S.missed.map((m) => `<div class="tt-banner">${ic("warn")}<span class="tt-grow"><b>${esc(m.name)}</b>${tc(` 应于 ${esc(fmtWhen(m.due, now))} 运行，但当时没有打开 Stash 标签页。`, ` was due ${esc(fmtWhen(m.due, now))}, but no Stash tab was open.`)}</span>
       <button class="tt-btn tt-sm tt-go" data-a="runmissed" data-id="${esc(m.id)}" data-due="${m.due}">${ic("play")}${tc("立即运行", "Run it now")}</button>
       <button class="tt-btn tt-sm" data-a="skipmissed" data-id="${esc(m.id)}" data-due="${m.due}">${tc("跳过这一项", "Skip this one")}</button></div>`).join("");
+
   }
 
   // ── Overview ─────────────────────────────────────────────────────────────
@@ -2428,7 +2480,7 @@
     const piles = S.lib.kits.some((k) => k.present && !k.ext && !(S.kits[k.id] && S.kits[k.id].items)) ? `<div class="tt-muted">${tc("正在读取工具包的结果…", "Reading the toolkits' results…")}</div>` : "";
     return `${safe}${piles}${folds.length ? `<div class="tt-folds">${folds.map(([k, i, c, title, n, sub, body]) => `<div class="tt-fd${S.fold[k] ? " open" : ""}">
       <button class="tt-fdh" style="--c:var(--sx-${c})" data-a="fold" data-k="${k}" aria-expanded="${!!S.fold[k]}">${ic(i)}<b>${esc(title)}</b><span class="tt-fdn">${fmtN(n)}</span>${sub && S.fold[k] ? `<span class="tt-muted">${esc(sub)}</span>` : ""}<span class="tt-grow"></span>${ic("chev")}</button>
-      ${S.fold[k] ? `<div class="tt-fdb">${body}</div>` : ""}</div>`).join("")}</div>` : ""}`;
+      ${S.fold[k] ? `<div class="tt-fdb">${body}</div>` : ""}</div>`).join("")}</div>` : ""}${S.lib.insights ? `<p class="tt-note"><a class="tt-link" href="/stats?tab=actions" data-go="/stats?tab=actions">${tc("完整待办清单在 Insights 里", "The full to-do list is in Insights")}${ic("arrow", "width:12px;height:12px")}</a></p>` : ""}`;
   }
   const tog2 = (a, on, label) => `<button class="tt-tog${on ? " on" : ""}" aria-pressed="${!!on}" data-a="${a}"><i></i>${esc(label)}</button>`;
   function pills(r) {
@@ -2752,8 +2804,8 @@
             <span class="tt-qacts"><button class="tt-ib" data-a="sup" data-i="${i}" aria-label="${tc("上移", "Move up")}" ${i ? "" : "disabled"}>${ic("up")}</button><button class="tt-ib" data-a="sdown" data-i="${i}" aria-label="${tc("下移", "Move down")}" ${i < r.steps.length - 1 ? "" : "disabled"}>${ic("down")}</button>
             <button class="tt-ib re" data-a="sdel" data-i="${i}" aria-label="${tc(`取出 ${esc(stepName(k))}`, `Take out ${esc(stepNameEn(k))}`)}">${ic("x")}</button></span>
             ${k === "scan" ? scanStepHtml(r) : ""}</div>`; }).join("") : `<div class="tt-none">${tc("还没有步骤：在下面添加一个。", "No steps yet: add one below.")}</div>`}</div></div>
-      <div class="tt-field"><div class="tt-addrow"><button class="tt-btn tt-sm" data-a="addmenu" aria-expanded="${!!S.sheet.menu}">${ic("plus", "width:12px;height:12px")}${tc("添加步骤", "Add a step")}</button><span class="tt-muted">${tc("只添加或读取的步骤；标记「可能保存」的会保存匹配结果。", "Steps that add or read; one marked May save can save matches.")}</span></div>
-        ${S.sheet.menu ? `<div class="tt-menu"><div class="tt-two"><div role="group" aria-label="${tc("Stash 的步骤", "Stash's steps")}"><div class="tt-mh" aria-hidden="true">Stash</div>${stash.map(mi).join("")}</div>
+      <div class="tt-field"><div class="tt-addrow"><button class="tt-btn tt-sm" data-a="addmenu" aria-expanded="${!!S.sheet.menu}" aria-controls="tt-addmenu">${ic("plus", "width:12px;height:12px")}${tc("添加步骤", "Add a step")}</button><span class="tt-muted">${tc("只添加或读取的步骤；标记「可能保存」的会保存匹配结果。", "Steps that add or read; one marked May save can save matches.")}</span></div>
+        ${S.sheet.menu ? `<div class="tt-menu" id="tt-addmenu" role="group" aria-label="${tc("要添加的步骤", "Steps to add")}"><div class="tt-two"><div role="group" aria-label="${tc("Stash 的步骤", "Stash's steps")}"><div class="tt-mh" aria-hidden="true">Stash</div>${stash.map(mi).join("")}</div>
           <div>${kitKs.length ? `<div role="group" aria-label="${tc("工具包的扫描", "Toolkits' scans")}"><div class="tt-mh" aria-hidden="true">${tc("工具包：扫描与列表", "Toolkits: scans and lists")}</div>${kitKs.map(mi).join("")}</div>` : ""}${sdOn ? `<div role="group" aria-label="Suite Data"><div class="tt-mh" aria-hidden="true">Suite Data</div>${mi("sdbackup")}</div>` : ""}${moves.length ? `<div role="group" aria-label="${tc("移动文件", "Moves files")}"><div class="tt-mh" aria-hidden="true">${tc("移动文件", "Moves files")}</div>${moves.map(mi).join("")}</div>` : ""}</div></div>
           <p class="tt-mnote">${tc("保存、合并与删除仍留在各自的页面上，每处改动都能先看到。", "Saving, merging and deleting stay on their own pages, where you see each change first.")}${moves.length ? tc(" 归档准备就绪的场景会移动文件：只处理上次归档扫描中干净且标记为 Ready 的场景，每次运行最多一批，每次移动都能在 Archive Toolkit 的历史里撤销。", " Archive ready scenes moves files: only the clean Ready scenes of the last archive scan, one capped batch a run, each move with Undo on Archive Toolkit's History.") : ""}</p></div>` : ""}</div>
       <div class="tt-two"><div class="tt-field"><span class="tt-lbl">${tc("何时", "When")}</span><div class="tt-rowf">
@@ -2770,7 +2822,7 @@
         <span class="tt-muted">${r.where === "server" ? tc("到点自行运行，无需浏览器。", "Runs at its time by itself, no browser needed.") : tc("只有这里开着 Stash 标签页时才运行。", "Runs only while a Stash tab is open here.")}</span></div></div>
       ${S.sheet.err ? `<div class="tt-bad" role="alert">${esc(S.sheet.err)}</div>` : ""}
       <div class="tt-foot"><span class="tt-muted">${tc(`约 ${esc(fmtDur(est))}${S.data.history.some((e) => r.steps.includes(e.k)) ? "" : "（在它跑过之前只是估计）"}。`, `About ${esc(fmtDur(est))}${S.data.history.some((e) => r.steps.includes(e.k)) ? "" : " (a guess until it has run)"}.`)}</span><span class="tt-grow"></span>
-        ${S.sheet.isNew ? "" : `<button class="tt-btn tt-dangerl tt-sm${armDel ? " armed" : ""}" data-a="delr">${armDel ? tc("再点一次删除", "Click again to delete") : tc("删除例程", "Delete routine")}</button>`}
+        ${S.sheet.isNew ? "" : `<button class="tt-btn tt-dangerl tt-sm${armDel ? " armed" : ""}" data-a="delr">${armDel ? tc("再点一次删除", "Click again to delete") : tc("删除例程", "Delete routine")}</button><button class="tt-btn tt-sm" data-a="dupr">${tc("复制", "Duplicate")}</button>`}
         <button class="tt-btn" data-a="close">${tc("暂时不要", "Not now")}</button><button class="tt-btn tt-pri" data-a="saver">${ic("check")}${tc("保存例程", "Save routine")}<kbd>Enter</kbd></button></div></div>`;
   }
   // 0.8.0: what this routine's Scan looks at. 0.8.1 (Impeccable 2026-12-02, the user's choice): folded into the Scan
@@ -2902,6 +2954,7 @@
     else if (a === "rflag") r[t.dataset.k] = !r[t.dataset.k];
     else if (a === "where") r.where = t.dataset.k;
     else if (a === "delr") { if (armed("delr")) { await deleteRoutine(r.id); return; } }
+    else if (a === "dupr") { sh.r = copyOf(r, Date.now()); sh.isNew = true; sh.err = ""; sh.orig = JSON.stringify(sh.r); toast(tc(`已复制「${r.name || "该例程"}」：修改后再保存例程。`, `A copy of ${r.name || "the routine"}: change it, then Save routine.`), "info"); }
     else if (a === "saver") { await saveRoutine(); return; }
     renderSheet();
   }
@@ -2946,8 +2999,11 @@
   async function deleteRoutine(id) {
     try {
       // its queued steps stay where they are (the user takes them out); only the routine goes
-      await save((d) => { const i = d.routines.findIndex((x) => x.id === id); if (i < 0) return null; d.routines.splice(i, 1); return d; });
-      closeSheet(); toast(tc("例程已删除。", "Routine deleted."), "done"); render();
+      let gone = null, at = 0;
+      await save((d) => { const i = d.routines.findIndex((x) => x.id === id); if (i < 0) return null; at = i; gone = d.routines.splice(i, 1)[0]; return d; });
+      closeSheet();
+      toast(tc("例程已删除。", "Routine deleted."), "done", gone ? { label: tc("撤销", "Undo"), fn: () => save((d) => putBack(d, gone, at, Date.now())).then(() => { render(); toast(tc(`${gone.name} 已恢复。`, `${gone.name} is back.`), "done"); }, (e) => toast(tc(`未能恢复：${e.message}`, `Not put back: ${e.message}`), "error")) } : undefined);
+      render();
     } catch (e) { S.sheet.err = e.message; renderSheet(); }
   }
   function openEditor(id) {
@@ -3042,6 +3098,7 @@
     else if (a === "fold") { S.fold[k] = !S.fold[k]; render(); }
     else if (a === "runmissed") runRoutine(id, +t.dataset.due);
     else if (a === "skipmissed") skipDue(id, +t.dataset.due);
+    else if (a === "runrest" || a === "leaverest") runRest(id, a === "runrest");
     else if (a === "newr") openEditor(null);
     else if (a === "editr") openEditor(id);
     else if (a === "runr") runRoutine(id, 0);
@@ -3176,6 +3233,8 @@
       }, []);
       return R.createElement("div", { ref, className: "tt-page" });
     }
+    // the browser tab names the page (the runtime's pageTitle, 2026-12-15)
+    RT.pageTitle(PAGE_PATH, "Tasks Toolkit I18n");
     try { api.register.route(PAGE_PATH, TasksToolkitI18nPage); }
     catch (e) { log(`Page not registered: ${e.message}`, "error"); }
   })();
@@ -3353,8 +3412,9 @@
   setTimeout(ensureScheduler, 2500);
 
   // ═══ Suite Data client (shared copy) ═══════════════════════════════════════
-  // ── Suite Data client: the same in every plugin that keeps data (checked
-  // by scripts/check_shared.py; MAINTENANCE §4.24) ────────────────────────
+  // ── Suite Data client: the same in every plugin that keeps data (source:
+  // scripts/shared/suiteData.js, checked by scripts/check_shared.py;
+  // MAINTENANCE §4.24) ────────────────────────────────────────────────────
   // Stash's Settings page re-saves every plugin's config from the copy it
   // loaded when it opened, so data written since can be rolled back (§6
   // "All"). With the Suite Data plugin installed and enabled the data keys
@@ -3372,29 +3432,41 @@
   //   overlay(id, map)     another plugin's map with its stored keys over it
   //   mode()               "store", "config", or "mirror" (Suite Data off or
   //                        not answering after it held this plugin's data)
+  //   unread(key)          why what read() gave for this key is not Suite
+  //                        Data's own ("" when it is, or without Suite Data)
   // The first time a plugin sees Suite Data its data keys are copied in
   // (base revision 0: never over something already there; the config keeps
   // its copy, rule 5). From then on the store is the original and the config
   // a copy (the mirror), rewritten when the store is ahead of it, at most
   // every MIRROR_MS or at once with {mirror: true}: uninstalling Suite Data
   // still leaves a recent copy. A change made in the config while Suite Data
-  // was off is marked and taken back into the store when it answers again;
-  // if the store moved on too, the store's version stays and the other
-  // becomes one of its backups (Your data restores it).
+  // was off or silent is marked, by key, and taken back into the store when it
+  // answers again; if the store moved on too, the store's version stays and
+  // the other becomes one of its backups (Your data restores it). History
+  // (o.joinLogs) is joined instead: nobody's Undo is given up.
+  // What Suite Data refuses (too big, damaged) is said and written nowhere:
+  // that is an answer, not silence (review 2026-12-22, S1).
   function suiteData(o) {
     const MARK = "suiteDataMirror", MIRROR_MS = o.mirrorMs || 5 * 60 * 1000, TRIES = 6;
     // o.unmirrored: data keys (logs) left out of the copy in the config. Every
     // plugin reads the config, and the logs made it 4 MB (review 2026-11-09).
     // Their revision stays out of the copy's mark too, so a value written in
     // the config while Suite Data was off is never taken for a continuation
-    // of the store's: the store keeps its log, the other becomes a backup.
+    // of the store's.
     const OUT = o.unmirrored || [];
+    // the keys that are a History: a list of { id, at, ... }, joined when two versions meet
+    const LOGS = (o.joinLogs || ["log", "dupLog"]).filter((k) => o.keys.indexOf(k) >= 0);
+    const LOG_ROOM = o.logRoom || 15 * 1024 * 1024;     // Suite Data takes 16 MB a key
     const name = o.label || o.id;
-    const S = { inst: null, err: false, syncing: null, revs: {}, vals: {}, loaded: false, at: 0, mrevs: {}, timer: 0, told: "", chain: Promise.resolve() };
+    const S = { inst: null, err: false, syncing: null, revs: {}, vals: {}, unread: {}, loaded: false, at: 0, mrevs: {}, timer: 0, told: "", chain: Promise.resolve(),
+                taken: 0, left: null, gen: 0, flight: null };
     const own = (k) => o.keys.indexOf(k) >= 0;
     const same = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
     const mark = (m) => { try { const v = JSON.parse((m && m[MARK]) || "null"); return v && typeof v === "object" ? v : null; } catch (_) { return null; } };
     const tell = (text) => { if (S.told !== text) { S.told = text; try { if (o.notify) o.notify(text); } catch (_) {} } };
+    const wait = o.wait || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    // the keys a mark not yet taken back names ([]: none, or one without names)
+    const marked = (mk) => (mk && mk.dirty && mk.dirty !== S.taken && Array.isArray(mk.keys) ? mk.keys : []);
     async function op(args) {
       const d = await o.gql(`mutation ($a: Map) { runPluginOperation(plugin_id: "SuiteData", args: $a) }`, { a: args });
       const r = d && d.runPluginOperation;
@@ -3416,7 +3488,49 @@
       w.__suiteDataProbe = rec;
       return rec.promise;
     }
-    function absorb(items) {
+    // The first question of every plugin on a page, in one call (review S4:
+    // each is a process on the server, and a page load started a dozen). The
+    // one that comes first waits a moment for the others and asks for all.
+    // One that fails, or a Suite Data that does not know the question: each
+    // asks for itself. Only while the page loads; later there is nobody to
+    // wait for.
+    const ASK = { mode: "get", plugin: o.id, keys: JSON.stringify(o.keys) };
+    function askTogether() {
+      const w = typeof window !== "undefined" ? window : {};
+      const early = o.wait || (typeof performance !== "undefined" && performance.now && performance.now() < 20000);
+      if (!early || w.__suiteDataAlone) return op(ASK);
+      let q = w.__suiteDataAsk;
+      if (!q) {
+        q = w.__suiteDataAsk = { list: [], done: null };
+        q.done = wait(40).then(async () => {
+          w.__suiteDataAsk = null;
+          if (q.list.length < 2) return null;
+          const wants = {};
+          q.list.forEach((x) => { wants[x.id] = x.keys; });
+          try { return (await op({ mode: "getmany", wants: JSON.stringify(wants) })).plugins || null; }
+          catch (e) { if (/unknown mode/i.test((e && e.message) || "")) w.__suiteDataAlone = true; return null; }
+        });
+      }
+      q.list.push({ id: o.id, keys: o.keys });
+      return q.done.then((all) => {
+        const r = all && all[o.id];
+        return r && r.items && !r.error ? r : op(ASK);
+      });
+    }
+    // Several reads at once share one question, unless a write came between.
+    function get() {
+      if (S.flight && S.flight.gen === S.gen) return S.flight.p;
+      const f = { gen: S.gen, p: null };
+      f.p = (S.loaded ? op(ASK) : askTogether()).then((r) => { if (S.flight === f) S.flight = null; if (f.gen === S.gen) absorb(r); return f.gen === S.gen; },
+        (e) => { if (S.flight === f) S.flight = null; throw e; });
+      S.flight = f;
+      return f.p;
+    }
+    async function fetchAll() {
+      for (let i = 0; i < 3; i++) if (await get()) return;     // a write went by while this was read: read again
+      absorb(await op(ASK));
+    }
+    function take(items) {
       Object.keys(items || {}).forEach((k) => {
         if (!own(k)) return;
         const it = items[k];
@@ -3424,47 +3538,164 @@
         else { delete S.revs[k]; delete S.vals[k]; }
       });
     }
+    // a whole answer: what it has, and what Suite Data could not read
+    function absorb(r) {
+      const bad = r.errors || {};
+      // one that did not read and does now: first contact again, for what was left aside
+      if (S.loaded && Object.keys(S.unread).some((k) => !bad[k] && r.items && r.items[k])) S.loaded = false;
+      S.unread = {};
+      Object.keys(bad).forEach((k) => { if (own(k)) { S.unread[k] = String(bad[k] || tc("无法读取", "it does not read")); delete S.revs[k]; delete S.vals[k]; } });
+      const un = Object.keys(S.unread);
+      if (un.length) tell(`${name}: ${tc(`Suite Data 无法使用 ${un.join("、")}（${S.unread[un[0]]}）。目前显示的是插件设置里的副本；在「你的数据」中恢复更早版本之前，对它的改动不会保存。`, `Suite Data cannot use ${un.join(", ")} (${S.unread[un[0]]}). Its copy in the plugin settings is shown, and changes to it are not saved until an earlier version is restored under Your data.`)}`);
+      take(r.items);
+    }
     function over(mine) {
-      const m = { ...mine };
+      const m = { ...mine }, mk = S.loaded ? [] : marked(mark(mine));
       o.keys.forEach((k) => {
-        if (!S.revs[k]) return;
+        // while Suite Data is silent, what was changed since is in the config
+        if (!S.revs[k] || mk.indexOf(k) >= 0) return;
         if (S.vals[k] === null || S.vals[k] === undefined) delete m[k]; else m[k] = S.vals[k];
       });
       return m;
     }
+    // true: written. false: someone else wrote first, theirs is read.
+    // Throws with `refused` when Suite Data answered that it will not take it.
     async function put(items, by) {
-      const r = await op({ mode: "put", plugin: o.id, items: JSON.stringify(items), by: by || name });
-      if (r.ok) Object.keys(items).forEach((k) => { S.revs[k] = r.revs[k]; S.vals[k] = items[k].value; });
-      else absorb(r.conflict);
+      S.gen++;
+      let r;
+      try { r = await op({ mode: "put", plugin: o.id, items: JSON.stringify(items), by: by || name, refusals: 1 }); }
+      catch (e) {
+        // Suite Data before 1.3.0 raises for this
+        const m = /\/(\w+) is \d+ KB, over the \d+ KB a key may hold/.exec((e && e.message) || "");
+        if (!m || !items[m[1]]) throw e;
+        r = { ok: false, refused: { [m[1]]: m[0].slice(1) } };
+      } finally { S.gen++; }
+      const no = Object.keys(r.refused || {});
+      if (no.length) { const e = new Error(tc(`Suite Data 未接收（${r.refused[no[0]]}），没有保存任何内容`, `Suite Data did not take it (${r.refused[no[0]]}); nothing was saved`)); e.refused = r.refused; throw e; }
+      if (r.ok) Object.keys(items).forEach((k) => { S.revs[k] = r.revs[k]; S.vals[k] = items[k].value; delete S.unread[k]; });
+      else take(r.conflict);
       return !!r.ok;
+    }
+    // ── two versions of a History ──
+    const list = (v) => { try { const l = typeof v === "string" ? JSON.parse(v) : v; return Array.isArray(l) ? l : null; } catch (_) { return null; } };
+    // what changes on an entry after it is made does not make it another entry
+    const LATER = ["undone", "undoneAt", "undoing", "undoWhy", "sha", "open", "gone", "let"];
+    const canon = (x) => (Array.isArray(x) ? x.map(canon) : x && typeof x === "object" ? Object.keys(x).sort().map((k) => [k, canon(x[k])]) : x);
+    const bare = (x) => { if (!x || typeof x !== "object" || Array.isArray(x)) return JSON.stringify(x); const c = { ...x }; LATER.forEach((k) => { delete c[k]; }); return JSON.stringify(canon(c)); };
+    function joinBatch(a, b) {
+      const m = { ...a };
+      if (b.undone && !a.undone) m.undone = b.undone;
+      Object.keys(b).forEach((k) => {
+        if (!Array.isArray(b[k])) { if (m[k] === undefined) m[k] = b[k]; return; }
+        if (!Array.isArray(m[k])) { if (m[k] === undefined) m[k] = b[k]; return; }
+        const at = new Map(m[k].map((x, i) => [bare(x), i]));
+        const l = m[k].slice();
+        b[k].forEach((x) => {
+          const i = at.get(bare(x));
+          if (i === undefined) l.push(x);
+          else if (x && x.undone && l[i] && !l[i].undone) l[i] = { ...l[i], undone: x.undone };
+        });
+        m[k] = l;
+      });
+      return m;
+    }
+    // the store's list with what only the other has: batches by id, entries
+    // inside a shared one; taken back on either side counts. null: not two lists.
+    function joinLogs(theirs, mine) {
+      const a = list(theirs), b = list(mine);
+      if (!a || !b) return null;
+      const out = a.slice(), has = new Set(a.map(bare));
+      let added = false;
+      b.forEach((x) => {
+        const i = x && x.id !== undefined ? out.findIndex((y) => y && y.id === x.id) : -1;
+        if (i >= 0) out[i] = joinBatch(out[i], x);
+        else if (!has.has(bare(x))) { out.push(x); added = true; }
+      });
+      if (added && out.every((x) => x && typeof x.at === "number")) {
+        const l = a.length > 1 ? a : b, down = l.length > 1 && l[0].at > l[l.length - 1].at;
+        out.sort((x, y) => (down ? y.at - x.at : x.at - y.at));
+      }
+      return out;
+    }
+    // A History too big for Suite Data: the oldest batches go (taken back ones
+    // first), never one this write changed, which says how many went (`let`).
+    function fit(k, was, value) {
+      if (typeof value !== "string" || value.length < LOG_ROOM / 3) return { value, gone: 0 };
+      const size = (x) => JSON.stringify(JSON.stringify(x)).replace(/[^\x00-\x7f]/g, "xxx").length + 2;
+      const l = list(value);
+      if (!l) return { value, gone: 0 };
+      const old = new Set((list(was) || []).map((x) => JSON.stringify(x)));
+      const rows = l.map((x) => ({ x, n: size(x), mine: !old.has(JSON.stringify(x)) }));
+      let sum = rows.reduce((n, r) => n + r.n, 100), gone = 0;
+      while (sum > LOG_ROOM) {
+        const free = rows.filter((r) => !r.mine);
+        if (!free.length) throw new Error(tc("历史已满：单这一条就把它占满，因此未保存", "History is full: this alone fills it, so it was not saved"));
+        const back = free.filter((r) => r.x && r.x.undone);
+        const go = (back.length ? back : free).reduce((a, b) => (((b.x && b.x.at) || 0) < ((a.x && a.x.at) || 0) ? b : a));
+        rows.splice(rows.indexOf(go), 1);
+        sum -= go.n; gone++;
+      }
+      if (gone) { const r = rows.find((x) => x.mine && x.x && typeof x.x === "object"); if (r) r.x = { ...r.x, let: (r.x.let || 0) + gone }; }
+      return { value: gone ? JSON.stringify(rows.map((r) => r.x)) : value, gone };
+    }
+    const fullNote = (n) => tell(`${name}: ${tc(n === 1 ? "历史已满：为腾出空间移除了最旧的一条，它已无法撤销。" : `历史已满：为腾出空间移除了最旧的 ${n} 条，它们已无法撤销。`, `History was full. The ${n === 1 ? "oldest entry" : `${n} oldest entries`} went to make room; ${n === 1 ? "it" : "they"} can no longer be undone.`)}`);
+    // Data keys only the config has go in: all at once, and when that does
+    // not go, one by one, so one bad key does not keep the others out.
+    async function copyIn(mine) {
+      const todo = () => o.keys.filter((k) => mine[k] !== undefined && !S.revs[k] && !S.unread[k]);
+      const send = (ks) => { const items = {}; ks.forEach((k) => { items[k] = { value: mine[k], base: 0 }; }); return put(items, "copied from the plugin settings"); };
+      if (!todo().length) return;
+      try { if (await send(todo())) return; } catch (_) {}
+      for (const k of todo()) {
+        if (S.revs[k]) continue;
+        try { await send([k]); }
+        catch (e) {
+          if (!e.refused) { absorb(await op(ASK)); if (S.revs[k] || S.unread[k]) continue; }   // it went in all the same, or it is named; no answer at all throws
+          S.unread[k] = (e.refused && e.refused[k]) || e.message;
+        }
+      }
     }
     // First contact: read the store, copy in what it lacks, take back what
     // was changed in the config while Suite Data was off.
     async function sync(mine) {
-      absorb((await op({ mode: "get", plugin: o.id, keys: JSON.stringify(o.keys) })).items);
-      const mk = mark(mine), fresh = {}, back = [];
-      o.keys.forEach((k) => {
-        if (mine[k] === undefined) return;
-        if (!S.revs[k]) fresh[k] = { value: mine[k], base: 0 };
-        else if (mk && mk.dirty && !same(mine[k], S.vals[k])) back.push(k);
-      });
-      if (Object.keys(fresh).length && !(await put(fresh, "copied from the plugin settings"))) {
-        // another tab copied first: what it wrote stands, the rest goes in
-        const left = {};
-        Object.keys(fresh).forEach((k) => { if (!S.revs[k]) left[k] = fresh[k]; });
-        if (Object.keys(left).length) await put(left, "copied from the plugin settings");
-      }
-      for (const k of back) {
-        const base = S.revs[k], theirs = S.vals[k];
-        if (mk.revs && mk.revs[k] === base) {
+      await fetchAll();
+      const mk = mark(mine), dirty = !!(mk && mk.dirty && mk.dirty !== S.taken);
+      // A mark without names is from before 2026-12-22. The server part wrote
+      // such a mark on the whole copy when one answer was missed, and lists
+      // nobody had touched came back over newer ones: not trusted, the store
+      // stays and what differs becomes a backup.
+      const named = dirty && Array.isArray(mk.keys);
+      const loose = dirty && (!named || !!mk.loose), sure = (k) => named && mk.keys.indexOf(k) >= 0;
+      const back = !dirty ? [] : o.keys.filter((k) => mine[k] !== undefined && S.revs[k] && (loose || sure(k)) && !same(mine[k], S.vals[k]));
+      await copyIn(mine);
+      const kept = [], no = [];
+      for (const k of back) try {
+        if (S.unread[k] || same(mine[k], S.vals[k])) continue;
+        const theirs = S.vals[k], base = S.revs[k];
+        const joined = LOGS.indexOf(k) >= 0 ? joinLogs(theirs, mine[k]) : null;
+        if (joined) {
+          for (let l = joined, i = 0; l && i < TRIES; i++, l = joinLogs(S.vals[k], mine[k])) {
+            const all = JSON.stringify(l), f = fit(k, all, all);
+            if (same(f.value, S.vals[k]) || (await put({ [k]: { value: f.value, base: S.revs[k] } }, "joined after Suite Data was off"))) { if (f.gone) fullNote(f.gone); break; }
+          }
+        } else if (sure(k) && mk.revs && mk.revs[k] === base) {
           await put({ [k]: { value: mine[k], base } }, "changed while Suite Data was off");
         } else {
           // both moved on: the store's version stays, the other is a backup
           if (await put({ [k]: { value: mine[k], base } }, "kept from the plugin settings"))
             await put({ [k]: { value: theirs, base: S.revs[k] } }, "store version kept");
-          tell(`${name}: ${tc("在 Suite Data 关闭期间所做的更改已作为备份保留（Suite Data，你的数据）。", "changes made while Suite Data was off were kept as a backup (Suite Data, Your data).")}`);
+          kept.push(k);
         }
+      } catch (e) {
+        if (!e.refused) throw e;
+        no.push(k);
+        tell(`${name}: ${tc(`在 Suite Data 关闭期间所做的更改仍留在插件设置里：${e.message}`, `a change made while Suite Data was off stays in the plugin settings: ${e.message}`)}`);
       }
+      if (kept.length) tell(`${name}: ${tc(`在 Suite Data 关闭期间所做的更改已作为备份保留：${kept.join("、")}（Suite Data，你的数据）。`, `changes made while Suite Data was off were kept as a backup of ${kept.join(", ")} (Suite Data, Your data).`)}`);
+      // a marked key Suite Data cannot use now keeps its mark, for when it can
+      const left = named ? mk.keys.filter((k) => S.unread[k] || no.indexOf(k) >= 0) : [];
+      S.left = left.length ? { dirty: mk.dirty, keys: left, revs: mk.revs || {} } : null;
+      if (dirty && !left.length) S.taken = mk.dirty;
       S.at = (mk && !mk.dirty && mk.at) || 0;
       S.mrevs = (mk && !mk.dirty && mk.revs) || {};
       S.loaded = true;
@@ -3487,10 +3718,16 @@
     function mirror() {
       const run = S.chain.then(async () => {
         if (!S.loaded || S.err) return;
-        const next = over(await o.readConfig());
+        const cfg = await o.readConfig(), mk = mark(cfg);
+        // another tab marked a change since: it is taken back first, not written over
+        if (mk && mk.dirty && mk.dirty !== S.taken && !(S.left && S.left.dirty === mk.dirty)) { S.loaded = false; return; }
+        const next = over(cfg), wait4 = (k) => !!S.left && S.left.keys.indexOf(k) >= 0;
         const revs = { ...S.revs };
-        OUT.forEach((k) => { delete next[k]; delete revs[k]; });
-        next[MARK] = JSON.stringify({ at: Date.now(), revs, ...(OUT.length ? { out: OUT } : {}) });
+        if (S.left) S.left.keys.forEach((k) => { if (cfg[k] !== undefined) next[k] = cfg[k]; });
+        // only what the store has leaves the config: the rest is the one copy there is
+        OUT.forEach((k) => { if (S.revs[k] && !wait4(k)) delete next[k]; delete revs[k]; });
+        next[MARK] = JSON.stringify({ at: Date.now(), revs: S.left ? { ...revs, ...S.left.revs } : revs, ...(OUT.length ? { out: OUT } : {}),
+                                      ...(S.left ? { dirty: S.left.dirty, keys: S.left.keys } : {}) });
         await o.writeConfig(next, { copy: true });   // the mirror itself: a plugin may skip its refetch
         S.at = Date.now();
         S.mrevs = revs;
@@ -3516,31 +3753,44 @@
       tell(`${name}: ${tc("Suite Data 已关闭", "Suite Data is off")}; ${tc("使用插件设置里的副本", "using the copy in the plugin settings")}${mk.at ? tc(" 自 ", " from ") + new Date(mk.at).toLocaleString() : ""}.`);
     }
     // The config alone, as before Suite Data. Once Suite Data held this
-    // plugin's data, a changed data key is marked for taking back.
+    // plugin's data, a changed data key is marked for taking back: by name,
+    // with the revision the first change since was based on.
     async function configUpdate(mine, fn, cur, opt) {
       const base = cur || mine;
       const next = fn({ ...base });
       if (next === null || next === undefined) return next;
-      const mk = mark(mine);
-      if ((mk || cur) && o.keys.some((k) => !same(base[k], next[k])))
-        next[MARK] = JSON.stringify({ ...(mk || {}), dirty: Date.now(), revs: cur ? { ...S.revs } : ((mk && mk.revs) || {}) });
+      const mk = mark(mine), changed = o.keys.filter((k) => !same(base[k], next[k]));
+      if ((mk || cur) && changed.length) {
+        const old = marked(mk), revs = { ...((mk && mk.revs) || {}) };
+        if (cur) o.keys.forEach((k) => { if (old.indexOf(k) < 0 && S.revs[k]) revs[k] = S.revs[k]; });
+        const loose = mk && mk.dirty && mk.dirty !== S.taken && (mk.loose || !Array.isArray(mk.keys)) ? { loose: 1 } : {};
+        next[MARK] = JSON.stringify({ ...(mk || {}), ...loose, dirty: Date.now(), revs, keys: old.concat(changed.filter((k) => old.indexOf(k) < 0)) });
+      }
       await o.writeConfig(next, opt || {});
       return next;
     }
     // A "no" is kept only when Stash answered it. 2026-12-05: one failed ask
     // (Stash busy at load) made Suite Data count as off until a reload, and
-    // every write of that page went to the plugin settings.
-    async function useStore() {
+    // every write of that page went to the plugin settings. 2026-12-22: with a
+    // mark in the config Suite Data was here before, so a failed ask is asked
+    // once more at once.
+    async function useStore(mine) {
       const w = typeof window !== "undefined" ? window : {};
-      if (S.inst === null || (S.inst === false && !(w.__suiteDataProbe && w.__suiteDataProbe.ok))) S.inst = await installed();
+      const sure = () => !!(w.__suiteDataProbe && w.__suiteDataProbe.ok);
+      if (S.inst === null || (S.inst === false && !sure())) {
+        S.inst = await installed();
+        if (!S.inst && !sure() && mark(mine)) {
+          if (w.__suiteDataProbe && !w.__suiteDataProbe.second) { w.__suiteDataProbe = null; S.inst = await installed(); if (w.__suiteDataProbe) w.__suiteDataProbe.second = true; }
+        }
+      }
       return S.inst;
     }
     async function read(given) {
       const mine = given || await o.readConfig();
-      if (!(await useStore())) { off(mine); return mine; }
+      if (!(await useStore(mine))) { off(mine); return mine; }
       try {
+        if (S.loaded) await fetchAll();
         if (!S.loaded) await ensure(mine);
-        else absorb((await op({ mode: "get", plugin: o.id, keys: JSON.stringify(o.keys) })).items);
         S.err = false;
         plan(false, mine);
         return over(mine);
@@ -3553,25 +3803,42 @@
     function update(fn, opt) {
       const run = S.chain.then(async () => {
         const mine = await o.readConfig();
-        if (!(await useStore())) { off(mine); return configUpdate(mine, fn, null, opt); }
+        if (!(await useStore(mine))) { off(mine); return configUpdate(mine, fn, null, opt); }
+        const fallBack = (e) => { failed(mine, e); return configUpdate(mine, fn, Object.keys(S.revs).length ? over(mine) : null, opt); };
         try {
           if (!S.loaded) await ensure(mine);
-        } catch (e) { failed(mine, e); return configUpdate(mine, fn, Object.keys(S.revs).length ? over(mine) : null, opt); }
+        } catch (e) { return fallBack(e); }
+        let lost = 0;
         for (let i = 0; i < TRIES; i++) {
           const cur = over(mine);
           const next = fn({ ...cur });
           if (next === null || next === undefined) return next;
           const items = {};
+          let gone = 0;
           o.keys.forEach((k) => {
-            if (S.revs[k] ? !same(S.vals[k], next[k]) : next[k] !== undefined)
-              items[k] = { value: next[k] === undefined ? null : next[k], base: S.revs[k] || 0 };
+            if (S.unread[k]) {
+              if (!same(cur[k], next[k])) throw new Error(tc(`Suite Data 无法使用它的 ${k}（${S.unread[k]}），没有保存任何内容`, `Suite Data cannot use its ${k} (${S.unread[k]}); nothing was saved`));
+              return;
+            }
+            if (S.revs[k] ? !same(S.vals[k], next[k]) : next[k] !== undefined) {
+              let value = next[k] === undefined ? null : next[k];
+              if (LOGS.indexOf(k) >= 0) { const f = fit(k, cur[k], value); value = f.value; gone += f.gone; if (f.gone) next[k] = value; }
+              items[k] = { value, base: S.revs[k] || 0 };
+            }
           });
           if (Object.keys(items).length) {
-            let ok;
+            let ok = false;
             try { ok = await put(items); }
-            catch (e) { failed(mine, e); return configUpdate(mine, fn, cur, opt); }
+            catch (e) {
+              if (e.refused) throw e;
+              // no answer, but it may have gone in: look before it is made again
+              try { absorb(await op(ASK)); } catch (_) { return fallBack(e); }
+              ok = Object.keys(items).every((k) => S.revs[k] && same(S.vals[k], items[k].value));
+              if (!ok && lost++) return fallBack(e);
+            }
             if (!ok) continue;      // someone else wrote first: run fn again on theirs
           }
+          if (gone) fullNote(gone);
           S.err = false;
           // a setting the plugin's own UI changed goes to the config as before
           const changed = Object.keys({ ...mine, ...next }).filter((k) => !own(k) && k !== MARK && !same(mine[k], next[k]));
@@ -3588,10 +3855,11 @@
       S.chain = run.catch(() => {});
       return run;
     }
-    async function overlay(id, map) {
+    // `keys`: only those (a History can be megabytes)
+    async function overlay(id, map, keys) {
       try {
-        if (!(await useStore())) return map;
-        const r = await op({ mode: "get", plugin: id });
+        if (!(await useStore(map))) return map;
+        const r = await op({ mode: "get", plugin: id, ...(keys ? { keys: JSON.stringify(keys) } : {}) });
         const m = { ...(map || {}) };
         Object.keys(r.items || {}).forEach((k) => {
           const v = r.items[k] && r.items[k].value;
@@ -3601,9 +3869,10 @@
       } catch (_) { return map; }
     }
     return {
-      read, update, overlay,
+      read, update, overlay, joinLogs,
       mirror: () => (S.inst && S.loaded ? mirror() : Promise.resolve()),
       mode: () => (S.inst ? (S.err ? "mirror" : "store") : S.told ? "mirror" : "config"),
+      unread: (k) => S.unread[k] || (S.inst && S.err && !S.revs[k] ? tc("Suite Data 没有响应", "Suite Data did not answer") : !S.inst && S.told && OUT.indexOf(k) >= 0 ? tc("Suite Data 已关闭，且插件设置里的副本不包含此项", "Suite Data is off, and its copy in the plugin settings does not hold this") : ""),
     };
   }
 
@@ -3616,7 +3885,7 @@
   // timeout. A copy with a higher RT_VER replaces an older one. Nothing here writes
   // data, and nothing here can start a device. o: { id: the plugin's id }.
   function suiteRuntime(o) {
-    const RT_VER = 2;
+    const RT_VER = 4;
     const W = typeof window !== "undefined" ? window : null;
     const have = W && W.StashSuite;
     let R = have;
@@ -3648,6 +3917,9 @@
       // of a patchable Stash page (0.32: PerformerPage, StudioPage, TagPage, GroupPage...)
       onPage: (name, fn) => R.onPage(name, fn),
       uiHost: () => R.uiHost(),
+      // pageTitle(path, name): the browser tab reads "<name> | Stash" on the plugin's
+      // own page (RT_VER 3, 2026-12-15; it read "Stash")
+      pageTitle: (path, name) => R.pageTitle(path, name),
     };
 
     function make() {
@@ -3684,15 +3956,15 @@
         " #sx-toasts .sx-toast[data-kind=done] { --tk: var(--sx-gr, #879A39); } #sx-toasts .sx-toast[data-kind=warn] { --tk: var(--sx-ye, #D0A215); }" +
         " #sx-toasts .sx-toast[data-kind=error] { --tk: var(--sx-re, #D14D41); }" +
         " #sx-toasts .sx-toast > span { min-width: 0; padding: 3px 0; overflow-wrap: anywhere; }" +
-        " #sx-toasts .sx-toast button { flex: none; font: inherit; margin: 0; border: 0; background: none; cursor: pointer; border-radius: 13px; }" +
-        " #sx-toasts .sx-toast .sx-act { padding: 3px 9px; font-size: 12.5px; font-weight: 600; color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); }" +
+        " #sx-toasts .sx-toast button { flex: none; font: inherit; margin: 0; border: 0; background: none; cursor: pointer; border-radius: 12px; }" +
+        " #sx-toasts .sx-toast .sx-act { padding: 3px 9px; font-size: 13px; font-weight: 600; color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); }" +
         " #sx-toasts .sx-toast .sx-act:hover, #sx-toasts .sx-toast .sx-act:focus-visible { background: rgba(67,133,190,.16); }" +
         " #sx-toasts .sx-toast .sx-x { position: relative; width: 26px; height: 26px; padding: 0; color: var(--sx-tx2, #878580); }" +
         " #sx-toasts .sx-toast .sx-x::before, #sx-toasts .sx-toast .sx-x::after { content: \"\"; position: absolute; left: 8px; right: 8px; top: 12.25px;" +
         " height: 1.5px; border-radius: 1px; background: currentColor; transform: rotate(45deg); }" +
         " #sx-toasts .sx-toast .sx-x::after { transform: rotate(-45deg); }" +
         " #sx-toasts .sx-toast .sx-x:hover, #sx-toasts .sx-toast .sx-x:focus-visible { color: var(--sx-tx, #CECDC3); background: rgba(255,255,255,.08); }" +
-        " #sx-toasts button:focus-visible { outline: 2px solid var(--sx-bl, #4385BE); outline-offset: 1px; }" +
+        " #sx-toasts button:focus-visible { outline: 2px solid var(--sx-bl, #4385BE); outline-offset: 2px; }" +
         " @keyframes sx-toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }" +
         " @media (prefers-reduced-motion: reduce) { #sx-toasts .sx-toast { animation: none; } }" +
         " @media (max-width: 575.98px) { #sx-toasts .sx-toast .sx-x { width: 32px; height: 32px; } #sx-toasts .sx-toast .sx-x::before," +
@@ -3768,8 +4040,15 @@
           el.addEventListener("focusin", () => hold(el, true));
           el.addEventListener("focusout", () => hold(el, false));
         }
-        // three at most: the oldest goes
-        while (h.children && h.children.length > 3) closeToast(h.firstChild);
+        // three at most: the oldest plain message goes. 2026-12-22 (review S23):
+        // an error, a warning or one with a button (Undo) stays until read, so
+        // there may be up to five of those; then the oldest of them goes
+        while (h.children && h.children.length > 3) {
+          const old = Array.from(h.children).filter((x) => x !== el);
+          const plain = old.find((x) => !x.__sxKeep);
+          if (!plain && h.children.length <= 5) break;
+          closeToast(plain || old[0]);
+        }
         el.setAttribute("role", k === "error" ? "alert" : "status");
         el.setAttribute("data-kind", k);
         if (op.from) el.setAttribute("data-from", op.from);
@@ -3778,6 +4057,7 @@
         span.textContent = String(text == null ? "" : text);
         el.appendChild(span);
         const act = op.action && op.action.label && typeof op.action.fn === "function" ? op.action : null;
+        el.__sxKeep = !!act || k === "error" || k === "warn";
         if (act) {
           const b = D.createElement("button");
           b.type = "button";
@@ -3890,7 +4170,38 @@
         set.add(fn);
         return () => { set.delete(fn); };
       }
-      return { ver: RT_VER, toast, toastTop, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost };
+      // ── the tab's title on a plugin's own page. Stash names its own pages
+      // ("Scenes | Stash") and leaves a plugin's route at its default, "Stash". A
+      // title Stash made (that one, or one ending " | Stash") is replaced there by
+      // "<name> | Stash"; any other title (Lockdown's run title) is left alone. On
+      // leaving, ours goes back to "Stash" for Stash to name the next page. Checked
+      // after every route change and whenever the page's <title> changes.
+      const titles = new Map();
+      let titleMine = "", titleWatch = false;
+      function syncTitle() {
+        if (!D || !W || !W.location) return;
+        const p = String(W.location.pathname || "");
+        let name = "";
+        for (const [path, n] of titles) if (p === path || p.startsWith(path + "/")) { name = n; break; }
+        const cur = String(D.title || "");
+        if (name) {
+          const want = `${name} | Stash`;
+          if (cur !== want && (cur === "" || cur === "Stash" || / \| Stash$/.test(cur) || cur === titleMine)) { D.title = want; titleMine = want; }
+        } else if (titleMine && cur === titleMine) { D.title = "Stash"; titleMine = ""; }
+        else if (titleMine && cur !== titleMine) titleMine = "";
+      }
+      function pageTitle(path, name) {
+        if (!path || !name) return () => {};
+        titles.set(String(path), String(name));
+        onRoute(syncTitle);
+        if (!titleWatch && D && D.head && typeof MutationObserver === "function") {
+          titleWatch = true;
+          try { new MutationObserver(syncTitle).observe(D.head, { childList: true, subtree: true, characterData: true }); } catch (_) {}
+        }
+        syncTitle();
+        return () => { titles.delete(String(path)); syncTitle(); };
+      }
+      return { ver: RT_VER, toast, toastTop, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost, pageTitle };
     }
   }
 
@@ -4224,34 +4535,35 @@
 .tt h1, .tt h2, .tt h3, .tt h4, .tt p { margin: 0; }
 .tt a { text-decoration: none; }
 .tt-ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-.tt kbd { font: 600 11.5px/1 ui-monospace, Consolas, monospace; color: var(--sx-tx2); background: var(--sx-bg2); border: 1px solid var(--sx-ui3); border-bottom-width: 2px; border-radius: 6px; padding: 2px 5px; margin-left: 2px; box-shadow: none; }
+.tt kbd { font: 600 12px/1 ui-monospace, Consolas, monospace; color: var(--sx-tx2); background: var(--sx-bg2); border: 1px solid var(--sx-ui3); border-bottom-width: 2px; border-radius: 6px; padding: 2px 5px; margin-left: 2px; box-shadow: none; }
 .tt-grow { flex: 1; min-width: 0; }
 .tt-sep { width: 1px; height: 20px; background: var(--sx-ui2); margin: 0 6px; }
 .tt-muted { color: var(--sx-tx2); font-size: 12px; }
 .tt-note { color: var(--sx-tx2); font-size: 12px; margin: 0; }
 .tt-bad { color: var(--sx-re-tx); font-size: 13px; }
-.tt-none { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 9px; background: var(--sx-bg2); color: var(--sx-tx2); font-size: 13px; }
+.tt-none { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 10px; background: var(--sx-bg2); color: var(--sx-tx2); font-size: 13px; }
 .tt-none .tt-ic { color: var(--sx-gr); }
 .tt-col { display: flex; flex-direction: column; gap: 16px; }
 .tt-rowf { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tt-rowf.tt-attime { flex-wrap: nowrap; gap: 6px; }
 /* 0.8.0: the time box was .tt-at, also the progress bar's class (8 px tall): the time sat squashed */
 .tt-folders { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.tt-folder { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 8px; background: var(--sx-ui); border: 1px solid var(--sx-ui2); font-size: 12.5px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.tt-folder { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 8px; background: var(--sx-ui); border: 1px solid var(--sx-ui2); font-size: 13px; font-family: ui-monospace, Menlo, Consolas, monospace; }
 .tt-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-.tt-ye-tx { color: var(--sx-ye-tx) !important; }
+/* 0.10.3: by specificity over .tt-mi span (it only ever sits there), not !important */
+.tt-mi .tt-ye-tx { color: var(--sx-ye-tx); }
 .tt-numrow { display: flex; align-items: center; gap: 7px; padding: 4px 10px; font-size: 13px; color: var(--sx-tx1b); background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-radius: 8px; }
 .tt-numrow .tt-ib { padding: 2px; }
 /* the Scan step's options, under its row */
 .tt-step.tt-stepscan { grid-template-rows: auto auto; }
 .tt-stepx { grid-column: 3 / -1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.tt-scanbtn { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 8px; border-radius: 8px; border: 1px solid var(--sx-ui2); background: var(--sx-ui); color: var(--sx-tx1b); font-size: 12.5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tt-scanbtn { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 8px; border-radius: 8px; border: 1px solid var(--sx-ui2); background: var(--sx-ui); color: var(--sx-tx1b); font-size: 13px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tt-scanbtn:hover { color: var(--sx-hi); border-color: var(--sx-ui3); }
 .tt-scanbtn[aria-expanded="true"] .tt-ic:last-child { transform: rotate(180deg); }
 .tt-scanf { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 8px; background: var(--sx-ui); border: 1px solid var(--sx-ui2); }
 /* Some days: several can be picked, so chips, not a segmented control */
 .tt-days { display: flex; flex-wrap: wrap; gap: 6px; }
-.tt-days button { min-width: 44px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--sx-ui2); background: var(--sx-bg2); color: var(--sx-tx1b); font-size: 12.5px; cursor: pointer; }
+.tt-days button { min-width: 44px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--sx-ui2); background: var(--sx-bg2); color: var(--sx-tx1b); font-size: 13px; cursor: pointer; }
 .tt-days button.on { color: var(--sx-hi); background: color-mix(in srgb, var(--sx-cy) 22%, var(--sx-ui2)); border-color: color-mix(in srgb, var(--sx-cy) 50%, transparent); }
 .tt-folder .tt-ib { width: 20px; height: 20px; }
 
@@ -4260,7 +4572,7 @@
 .tt-title { font-size: 22px; font-weight: 700; color: var(--sx-hi); display: flex; align-items: center; gap: 8px; }
 .tt-title .tt-ic { width: 20px; height: 20px; color: var(--acc); }
 .tt-read { color: var(--sx-tx2); font-size: 12px; display: inline-flex; align-items: center; gap: 8px; }
-.tt-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; padding: 4px; border-radius: 11px; background: var(--sx-bg2);
+.tt-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; padding: 4px; border-radius: 12px; background: var(--sx-bg2);
   border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); box-shadow: inset 0 2px 4px rgba(0,0,0,calc(.5*var(--sx-k))); }
 .tt-tab { display: inline-flex; align-items: center; gap: 7px; background: none; border: 1px solid transparent; color: var(--sx-tx1b); border-radius: 8px; padding: 6px 13px; cursor: pointer; }
 .tt-tab .tt-ic { color: var(--tc); opacity: .75; }
@@ -4275,7 +4587,7 @@
 .tt-card { padding: 10px 12px; }
 .tt-card.tt-busy { border-top-color: var(--sx-cy); }
 .tt-card.tt-empty { display: flex; flex-direction: column; gap: 3px; align-items: center; text-align: center; padding: 22px 16px; color: var(--sx-tx2); font-size: 13px; }
-.tt-empty b { color: var(--sx-hi); font-size: 15px; font-weight: 600; }
+.tt-empty b { color: var(--sx-hi); font-size: 16px; font-weight: 600; }
 .tt-empty .tt-btn { margin-top: 8px; }
 .tt-btn { display: inline-flex; align-items: center; gap: 6px; background: linear-gradient(180deg, var(--sx-ui2), var(--sx-ui)); color: var(--sx-tx);
   border: 1px solid var(--sx-line2); border-top-color: var(--sx-ui3); border-radius: 8px; padding: 5px 12px; cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,calc(.5*var(--sx-k)));
@@ -4298,19 +4610,19 @@
 .tt-btn.tt-dangerl { color: var(--sx-re-l); }
 .tt-btn.armed, .tt-ib.armed { background: linear-gradient(180deg, var(--sx-re-tx), var(--sx-re)); color: var(--sx-on); font-weight: 600; }
 .tt-btn.tt-sm { padding: 3px 8px; font-size: 12px; }
-.tt-btn.tt-big { padding: 10px 18px; font-size: 15px; border-radius: 9px; }
+.tt-btn.tt-big { padding: 10px 18px; font-size: 16px; border-radius: 8px; }
 .tt-btn.tt-big .tt-ic { width: 18px; height: 18px; }
 .tt-btn small { font-weight: 400; opacity: .85; font-size: 13px; }
 .tt-link { background: none; border: 0; color: var(--sx-bl-tx); cursor: pointer; padding: 0; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; }
 .tt-link:hover { color: var(--sx-bl-tx); text-decoration: underline; }
 .tt-x { background: none; border: 0; color: var(--sx-tx2); cursor: pointer; padding: 2px; display: inline-flex; }
 .tt-x:hover { color: var(--sx-hi); }
-.tt-ib { background: none; border: 1px solid transparent; border-radius: 7px; color: var(--sx-tx2); padding: 4px; cursor: pointer; display: inline-flex; }
+.tt-ib { background: none; border: 1px solid transparent; border-radius: 8px; color: var(--sx-tx2); padding: 4px; cursor: pointer; display: inline-flex; }
 .tt-ib:hover { color: var(--sx-hi); background: var(--sx-ui2); }
 .tt-ib:disabled { opacity: .35; cursor: default; background: none; }
 .tt-ib.re:hover { color: var(--sx-re-tx); }
 .tt-ib.on { color: var(--sx-ye-tx); }
-.tt-pill { font-size: 11.5px; color: var(--sx-tx1b); background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 6px; padding: 1px 6px;
+.tt-pill { font-size: 12px; color: var(--sx-tx1b); background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 6px; padding: 1px 6px;
   white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
 .tt-pill .tt-ic { width: 11px; height: 11px; stroke-width: 2; }
 .tt-pill.tt-ye { color: var(--sx-ye-tx); border-color: color-mix(in srgb, var(--sx-ye) 40%, var(--sx-deep)); }
@@ -4326,32 +4638,32 @@
 .tt-tog.on i::after { left: 13px; background: var(--sx-paper); }
 .tt-tbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .tt-chip { display: inline-flex; align-items: center; gap: 5px; background: var(--sx-bg2); color: var(--sx-tx1b); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2);
-  border-radius: 8px; padding: 4px 10px; cursor: pointer; font-size: 12.5px; }
+  border-radius: 8px; padding: 4px 10px; cursor: pointer; font-size: 13px; }
 .tt-chip .tt-ic { width: 13px; height: 13px; color: var(--c, var(--sx-tx1b)); }
 .tt-chip b { color: inherit; font-variant-numeric: tabular-nums; margin-left: 2px; }
 .tt-chip:hover { color: var(--sx-hi); }
 .tt-chip.on { color: var(--sx-hi); background: var(--sx-ui2); background: color-mix(in srgb, var(--sx-pu) 22%, var(--sx-ui2)); border-color: color-mix(in srgb, var(--sx-pu) 50%, transparent); }
-.tt-box { width: 20px; height: 20px; flex: none; border-radius: 5px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2);
+.tt-box { width: 20px; height: 20px; flex: none; border-radius: 6px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2);
   display: inline-flex; align-items: center; justify-content: center; color: var(--sx-on); cursor: pointer; padding: 0; }
 .tt-box .tt-ic { width: 13px; height: 13px; stroke-width: 2.2; }
 .tt-box.on { background: var(--sx-cy); border-color: var(--sx-cy); }
-.tt-track { height: 9px; margin: 2px 0; background: var(--sx-bg2); border-radius: 4px; overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); }
+.tt-track { height: 9px; margin: 2px 0; background: var(--sx-bg2); border-radius: 6px; overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); }
 .tt-track i { display: block; height: 100%; background: var(--sx-cy); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); transition: width .4s; }
 .tt-spin { width: 13px; height: 13px; flex: none; display: inline-block; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--sx-cy) 30%, transparent);
   border-top-color: var(--sx-cy); animation: ttSpin .8s linear infinite; vertical-align: -2px; }
 @keyframes ttSpin { to { transform: rotate(360deg); } }
 .tt-load { padding: 48px 0; text-align: center; color: var(--sx-tx2); }
-.tt-lbar { width: 260px; max-width: 80%; height: 6px; margin: 14px auto 0; background: var(--sx-bg2); border-radius: 3px; overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); }
-.tt-lbar i { display: block; width: 40%; height: 100%; background: var(--acc); border-radius: 3px; animation: ttSlide 1.1s ease-in-out infinite; }
+.tt-lbar { width: 260px; max-width: 80%; height: 6px; margin: 14px auto 0; background: var(--sx-bg2); border-radius: 6px; overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); }
+.tt-lbar i { display: block; width: 40%; height: 100%; background: var(--acc); border-radius: 6px; animation: ttSlide 1.1s ease-in-out infinite; }
 @keyframes ttSlide { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) { .tt-lbar i, .tt-spin { animation: none; } }
-.tt-banner { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 9px; font-size: 13px; color: var(--sx-ye-tx); margin-bottom: 12px;
+.tt-banner { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 10px; font-size: 13px; color: var(--sx-ye-tx); margin-bottom: 12px;
   background: color-mix(in srgb, var(--sx-ye) 8%, var(--sx-bg2)); border: 1px solid color-mix(in srgb, var(--sx-ye) 45%, transparent); flex-wrap: wrap; }
 .tt-banner b { color: var(--sx-hi); }
 .tt-banner .tt-ic { flex: none; }
 .tt-banner.tt-info, .tt-banner.tt-quiet { color: var(--sx-tx1b); background: var(--sx-bg2); border-color: var(--sx-ui3); }
 .tt-main .tt-banner, .tt-col .tt-banner, .tt-rc .tt-banner { margin-bottom: 0; }
-.tt-rc .tt-banner { font-size: 12.5px; }
+.tt-rc .tt-banner { font-size: 13px; }
 
 /* layout */
 .tt-split { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
@@ -4364,27 +4676,29 @@
 .tt-hero p { margin: 3px 0 0; color: var(--sx-tx2); font-size: 13px; }
 .tt-flow { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; width: 100%; padding-top: 12px; border-top: 1px solid var(--sx-ui2); font-size: 12px; color: var(--sx-tx2); }
 .tt-fs { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 3px; border-radius: 8px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); color: var(--sx-tx1b); }
-.tt-fs b { width: 18px; height: 18px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--sx-cy) 30%, var(--sx-ui2)); color: var(--sx-hi); font-size: 11.5px; }
+.tt-fs b { width: 18px; height: 18px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--sx-cy) 30%, var(--sx-ui2)); color: var(--sx-hi); font-size: 12px; }
 .tt-flow > .tt-ic { width: 12px; height: 12px; color: var(--sx-tx3); }
 
 /* sections and rows */
 .tt-sh { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; flex-wrap: wrap; }
-.tt-sh h2, .tt-sh h3 { margin: 0; font-size: 15px; font-weight: 500; color: var(--sx-hi); display: inline-flex; align-items: center; gap: 8px; }
+.tt-sh h2, .tt-sh h3 { margin: 0; font-size: 16px; font-weight: 500; color: var(--sx-hi); display: inline-flex; align-items: center; gap: 8px; }
 .tt-sh h2 .tt-ic, .tt-sh h3 .tt-ic { color: var(--c); }
-.tt-shw { margin-left: auto; font-size: 12.5px; color: var(--sx-tx2); }
+.tt-shw { margin-left: auto; font-size: 13px; color: var(--sx-tx2); }
 .tt-list { display: flex; flex-direction: column; gap: 4px; }
-.tt-row { display: grid; grid-template-columns: 20px 18px minmax(0, 1fr) auto 28px 28px; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; background: var(--sx-bg2);
+.tt-row { display: grid; grid-template-columns: 20px 18px minmax(0, 1fr) auto 28px 28px; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; background: var(--sx-bg2);
   border: 1px solid transparent; font-size: 13px; }
 /* 0.8.1: an unticked row keeps readable text (opacity took it to 2.25:1); only its icon and pills step back */
-.tt-row.off > .tt-ic, .tt-row.off .tt-pill { opacity: .5; }
+/* 0.10.3 (mechanical pass): an off row's pill in the muted text, not faded (opacity .5 put it near 2:1); the icon only decorates */
+.tt-row.off > .tt-ic { opacity: .5; }
+.tt-row.off .tt-pill { color: var(--sx-tx2); border-color: var(--sx-deep); }
 .tt-row.off .tt-what b { color: var(--sx-tx1b); font-weight: 500; }
 .tt-row > .tt-ic { color: var(--c, var(--sx-tx1b)); }
 .tt-row.look { grid-template-columns: 18px minmax(0, 1fr) 28px auto; }
 .tt-row.long { grid-template-columns: 18px minmax(0, 1fr) auto 28px auto; }
 .tt-what { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.tt-what b { color: var(--sx-hi); font-weight: 600; font-size: 13.5px; }
+.tt-what b { color: var(--sx-hi); font-weight: 600; font-size: 14px; }
 .tt-what > span { color: var(--sx-tx2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tt-est { font-size: 12.5px; color: var(--sx-tx1b); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.tt-est { font-size: 13px; color: var(--sx-tx1b); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .tt-est.tt-big { font-size: 14px; color: var(--sx-hi); }
 .tt-pills { display: flex; gap: 4px; justify-content: flex-end; }
 .tt-pm { display: none; gap: 6px; align-items: center; margin-top: 4px; flex-wrap: wrap; font-size: 12px; color: var(--sx-tx1b); }
@@ -4394,7 +4708,7 @@
 .tt-fold > .tt-ic:first-child { color: var(--c); }
 .tt-fold > .tt-ic:last-child { margin-left: auto; color: var(--sx-tx2); transition: transform .15s; }
 .tt-fold.open > .tt-ic:last-child { transform: rotate(180deg); }
-.tt-done { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--sx-tx2); padding: 4px 2px; }
+.tt-done { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--sx-tx2); padding: 4px 2px; }
 .tt-done .tt-ic { color: var(--sx-gr); width: 14px; height: 14px; }
 .tt-done b { color: var(--sx-tx1b); font-weight: 500; }
 .tt-done ul { display: contents; list-style: none; }
@@ -4405,10 +4719,10 @@
 .tt-sc { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .tt-sc h4 { font-size: 13px; font-weight: 600; color: var(--sx-hi); display: flex; align-items: center; gap: 7px; }
 .tt-sc h4 .tt-ic { color: var(--c, var(--sx-tx1b)); }
-.tt-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 12.5px; align-items: baseline; }
+.tt-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 13px; align-items: baseline; }
 .tt-kv span { color: var(--sx-tx2); white-space: nowrap; }
 .tt-kv b { color: var(--sx-tx1b); font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
-.tt-nr { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border-radius: 9px; background: var(--sx-bg2); font-size: 12.5px; }
+.tt-nr { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border-radius: 10px; background: var(--sx-bg2); font-size: 13px; }
 .tt-nr b { color: var(--sx-hi); font-weight: 600; font-size: 13px; }
 .tt-nr > span { color: var(--sx-tx2); }
 .tt-nr .tt-where { align-self: flex-start; }
@@ -4420,7 +4734,7 @@
 .tt-gnum { font-variant-numeric: tabular-nums; color: var(--sx-hi); min-width: 14px; text-align: center; }
 
 /* where a routine runs */
-.tt-where { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; border-radius: 6px; padding: 1px 7px; white-space: nowrap; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); }
+.tt-where { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; border-radius: 6px; padding: 1px 7px; white-space: nowrap; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); }
 .tt-where .tt-ic { width: 12px; height: 12px; }
 .tt-where.br { color: var(--sx-bl-tx); }
 .tt-where.sv { color: var(--sx-gr-tx); }
@@ -4429,32 +4743,34 @@
 /* routines */
 .tt-recc { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; border-top-color: var(--sx-bl); }
 .tt-rech { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
-.tt-rech h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--sx-hi); }
+.tt-rech h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--sx-hi); }
 .tt-rech p { margin: 3px 0 0; font-size: 13px; color: var(--sx-tx2); max-width: 680px; }
 .tt-recc .tt-btn.tt-pri { --acc: var(--sx-bl); }
 .tt-recl { display: flex; flex-direction: column; gap: 6px; }
-.tt-recr { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.tt-recr { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .tt-recr > b { color: var(--sx-hi); min-width: 120px; }
-.tt-week { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 4px 10px; font-size: 11.5px; color: var(--sx-tx2); }
-.tt-day { position: relative; height: 18px; border-radius: 5px; background: var(--sx-bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; }
-.tt-blk { position: absolute; top: 3px; bottom: 3px; border-radius: 4px; box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
+.tt-week { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 4px 10px; font-size: 12px; color: var(--sx-tx2); }
+.tt-day { position: relative; height: 18px; border-radius: 6px; background: var(--sx-bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; }
+.tt-blk { position: absolute; top: 3px; bottom: 3px; border-radius: 6px; box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
 .tt-blk.n { background: var(--sx-bl); } .tt-blk.w { background: var(--sx-gr); } .tt-blk.m { background: var(--sx-or); }
-.tt-hours { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--sx-tx2); font-variant-numeric: tabular-nums; }
+.tt-hours { display: flex; justify-content: space-between; font-size: 12px; color: var(--sx-tx2); font-variant-numeric: tabular-nums; }
 .tt-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--sx-tx2); align-items: center; }
-.tt-legend i { display: inline-block; width: 12px; height: 9px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.tt-legend i { display: inline-block; width: 12px; height: 9px; border-radius: 6px; margin-right: 5px; vertical-align: -1px; }
 .tt-rgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; }
 .tt-rc { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
 /* 0.8.1: an Off routine: its chain steps back, its text stays readable (opacity .7 took it under 4.5:1) */
-.tt-rc.paused .tt-chain { opacity: .6; }
+/* 0.10.3: a paused routine's chain in the muted text rather than at .6 opacity (its chips' text fell under 4.5:1) */
+.tt-rc.paused .tt-chain .tt-chip { color: var(--sx-tx2); }
+.tt-rc.paused .tt-chain .tt-ic { opacity: .6; }
 .tt-rc.paused .tt-rct h3 { color: var(--sx-tx1b); }
 .tt-rct { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tt-rct h3 { font-size: 15px; font-weight: 600; color: var(--sx-hi); }
-.tt-when { font-size: 12.5px; color: var(--sx-tx1b); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tt-rct h3 { font-size: 16px; font-weight: 600; color: var(--sx-hi); }
+.tt-when { font-size: 13px; color: var(--sx-tx1b); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tt-when .tt-ic { width: 14px; height: 14px; color: var(--sx-tx2); }
 .tt-chain { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .tt-chain .tt-chip { cursor: default; padding: 3px 8px; font-size: 12px; }
 .tt-chain > .tt-ic { width: 11px; height: 11px; color: var(--sx-tx3); }
-.tt-last { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--sx-ui2); font-size: 12.5px; color: var(--sx-tx2); }
+.tt-last { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--sx-ui2); font-size: 13px; color: var(--sx-tx2); }
 .tt-last > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
 .tt-last .ok { color: var(--sx-gr-tx); }
 .tt-last .warn { color: var(--sx-ye-tx); }
@@ -4467,36 +4783,36 @@
   box-shadow: 0 1px 0 rgba(0,0,0,calc(.7*var(--sx-k))), 0 20px 50px -12px rgba(0,0,0,calc(.75*var(--sx-k))); }
 .tt-sheet.tt-wide { width: 780px; }
 .tt-ch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tt-ch b { color: var(--sx-hi); font-size: 17px; }
+.tt-ch b { color: var(--sx-hi); font-size: 18px; }
 .tt-intro { color: var(--sx-tx1b); font-size: 13px; margin: 0; line-height: 1.5; }
 .tt-field { display: flex; flex-direction: column; gap: 5px; }
-.tt-field > label, .tt-lbl { font-size: 11.5px; color: var(--sx-tx2); letter-spacing: .02em; }
+.tt-field > label, .tt-lbl { font-size: 12px; color: var(--sx-tx2); letter-spacing: .02em; }
 .tt-input { background: var(--sx-bg2); color: var(--sx-hi); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 8px; padding: 6px 10px; font-size: 14px;
   box-shadow: inset 0 2px 5px rgba(0,0,0,calc(.5*var(--sx-k))); }
 .tt-input:focus { outline: 2px solid var(--sx-bl); outline-offset: 1px; }
 .tt-input.sm { width: 84px; font-variant-numeric: tabular-nums; }
 .tt-seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2); border-radius: 8px; flex-wrap: wrap; }
-.tt-seg button { background: none; border: 1px solid transparent; color: var(--sx-tx1b); font-size: 12.5px; padding: 3px 10px; border-radius: 6px; cursor: pointer; }
+.tt-seg button { background: none; border: 1px solid transparent; color: var(--sx-tx1b); font-size: 13px; padding: 3px 10px; border-radius: 6px; cursor: pointer; }
 .tt-seg button.on { color: var(--sx-hi); background: color-mix(in srgb, var(--sx-cy) 22%, var(--sx-ui2)); border-color: color-mix(in srgb, var(--sx-cy) 50%, transparent); }
 .tt-steps { display: flex; flex-direction: column; gap: 4px; }
-.tt-step { display: grid; grid-template-columns: 20px 18px minmax(0, 1fr) auto 64px auto; align-items: center; gap: 9px; padding: 7px 8px; border-radius: 9px; background: var(--sx-bg2); font-size: 13px; border: 1px solid transparent; }
+.tt-step { display: grid; grid-template-columns: 20px 18px minmax(0, 1fr) auto 64px auto; align-items: center; gap: 9px; padding: 7px 8px; border-radius: 10px; background: var(--sx-bg2); font-size: 13px; border: 1px solid transparent; }
 .tt-step > .tt-ic { color: var(--c, var(--sx-tx1b)); }
 .tt-step:focus { border-color: color-mix(in srgb, var(--sx-cy) 55%, transparent); }
-.tt-num { width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: var(--sx-ui2); color: var(--sx-tx1b); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.tt-num { width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: var(--sx-ui2); color: var(--sx-tx1b); font-size: 12px; font-variant-numeric: tabular-nums; }
 .tt-qacts { display: flex; gap: 2px; }
 .tt-addrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tt-menu { margin-top: 6px; padding: 8px; display: flex; flex-direction: column; gap: 2px; background: linear-gradient(180deg, var(--sx-raise) 0, var(--sx-ui) 64px);
   border: 1px solid var(--sx-line); border-top-color: var(--sx-edge); border-radius: 12px; box-shadow: 0 1px 0 rgba(0,0,0,calc(.7*var(--sx-k))), 0 20px 50px -12px rgba(0,0,0,calc(.75*var(--sx-k))); }
-.tt-mh { font-size: 11.5px; color: var(--sx-tx2); padding: 6px 8px 2px; letter-spacing: .02em; }
+.tt-mh { font-size: 12px; color: var(--sx-tx2); padding: 6px 8px 2px; letter-spacing: .02em; }
 .tt-mi { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 8px; background: none; border: 0; color: var(--sx-tx); font-size: 13px; text-align: left; cursor: pointer; width: 100%; }
-.tt-mi:hover, .tt-mi:focus-visible { background: var(--sx-ui2); color: var(--sx-hi); outline: none; }
+.tt-mi:hover, .tt-mi:focus-visible { background: var(--sx-ui2); color: var(--sx-hi); }
 .tt-mi .tt-ic { color: var(--c, var(--sx-tx1b)); }
 .tt-mi span { color: var(--sx-tx2); font-size: 12px; margin-left: auto; white-space: nowrap; }
-.tt-mnote { margin: 6px 4px 2px; padding: 8px 10px; border-radius: 9px; background: var(--sx-bg2); font-size: 12px; color: var(--sx-tx2); line-height: 1.45; }
+.tt-mnote { margin: 6px 4px 2px; padding: 8px 10px; border-radius: 10px; background: var(--sx-bg2); font-size: 12px; color: var(--sx-tx2); line-height: 1.45; }
 .tt-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .tt-opt { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 10px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--sx-ui2);
-  cursor: pointer; text-align: left; color: var(--sx-tx1b); font-size: 12.5px; line-height: 1.45; }
-.tt-opt b { color: var(--sx-hi); font-size: 13.5px; display: inline-flex; align-items: center; gap: 7px; }
+  cursor: pointer; text-align: left; color: var(--sx-tx1b); font-size: 13px; line-height: 1.45; }
+.tt-opt b { color: var(--sx-hi); font-size: 14px; display: inline-flex; align-items: center; gap: 7px; }
 .tt-opt.on { background: color-mix(in srgb, var(--sx-cy) 14%, var(--sx-ui)); border-color: color-mix(in srgb, var(--sx-cy) 55%, transparent); }
 .tt-radio { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--sx-tx2); flex: none; display: inline-block; }
 .tt-opt.on .tt-radio { border-color: var(--sx-cy); box-shadow: inset 0 0 0 3px var(--sx-ui), inset 0 0 0 7px var(--sx-cy); }
@@ -4507,30 +4823,30 @@
 /* task viewer */
 .tt-run { padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
 .tt-runh { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.tt-runh b { color: var(--sx-hi); font-size: 15px; }
-.tt-runm { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--sx-tx2); align-items: center; }
+.tt-runh b { color: var(--sx-hi); font-size: 16px; }
+.tt-runm { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--sx-tx2); align-items: center; }
 .tt-runm b { color: var(--sx-tx1b); font-weight: 500; font-variant-numeric: tabular-nums; }
-.tt-qrow { display: grid; grid-template-columns: 20px 18px minmax(0, 1fr) auto 70px auto; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 9px; background: var(--sx-bg2); font-size: 13px; }
+.tt-qrow { display: grid; grid-template-columns: 20px 18px minmax(0, 1fr) auto 70px auto; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 10px; background: var(--sx-bg2); font-size: 13px; }
 .tt-qrow > .tt-ic { color: var(--c, var(--sx-tx1b)); }
 .tt-tablebox { overflow-x: auto; border-radius: 10px; }
 .tt-table { width: 100%; border-collapse: separate; border-spacing: 0 3px; font-size: 13px; min-width: 720px; color: var(--sx-tx1b); }
-.tt-table th { text-align: left; font-size: 11.5px; font-weight: 500; color: var(--sx-tx2); padding: 2px 10px; letter-spacing: .02em; border: 0; }
+.tt-table th { text-align: left; font-size: 12px; font-weight: 500; color: var(--sx-tx2); padding: 2px 10px; letter-spacing: .02em; border: 0; }
 .tt-table td { background: var(--sx-bg2); padding: 7px 10px; white-space: nowrap; border: 0; vertical-align: middle; }
-.tt-table td:first-child { border-radius: 9px 0 0 9px; }
-.tt-table td:last-child { border-radius: 0 9px 9px 0; }
+.tt-table td:first-child { border-radius: 10px 0 0 10px; }
+.tt-table td:last-child { border-radius: 0 10px 10px 0; }
 .tt-table td.n { color: var(--sx-hi); }
 .tt-table td.t { font-variant-numeric: tabular-nums; }
 .tt-table td.tt-wrap { white-space: normal; color: var(--sx-tx2); min-width: 160px; }
-.tt-res { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; }
+.tt-res { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
 .tt-res .tt-ic { width: 13px; height: 13px; }
 .tt-res.ok { color: var(--sx-gr-tx); } .tt-res.fail { color: var(--sx-re-tx); } .tt-res.stop { color: var(--sx-ye-tx); }
-.tt-src { display: inline-flex; align-items: center; gap: 5px; color: var(--sx-tx2); font-size: 12.5px; white-space: nowrap; }
+.tt-src { display: inline-flex; align-items: center; gap: 5px; color: var(--sx-tx2); font-size: 13px; white-space: nowrap; }
 .tt-src .tt-ic { width: 13px; height: 13px; color: var(--c, var(--sx-tx2)); }
 .tt-act { display: flex; flex-direction: column; gap: 9px; }
-.tt-ar { display: grid; grid-template-columns: 112px minmax(0, 1fr) 56px; gap: 8px; align-items: center; font-size: 12.5px; }
+.tt-ar { display: grid; grid-template-columns: 112px minmax(0, 1fr) 56px; gap: 8px; align-items: center; font-size: 13px; }
 .tt-ar span { color: var(--sx-tx1b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tt-ar em { font-style: normal; color: var(--sx-tx2); text-align: right; font-variant-numeric: tabular-nums; }
-.tt-at { height: 8px; border-radius: 4px; background: var(--sx-bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; display: flex; }
+.tt-at { height: 8px; border-radius: 6px; background: var(--sx-bg2); box-shadow: inset 0 1px 2px rgba(0,0,0,calc(.6*var(--sx-k))); overflow: hidden; display: flex; }
 .tt-at i { display: block; height: 100%; box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
 
 /* the script sheet */
@@ -4538,28 +4854,28 @@
   box-shadow: inset 0 2px 5px rgba(0,0,0,calc(.5*var(--sx-k))); font: 12px/1.55 ui-monospace, Consolas, monospace; color: var(--sx-tx); white-space: pre; overflow: auto; max-height: 360px; }
 .tt-ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--sx-tx1b); }
 .tt-ol li { display: flex; gap: 10px; align-items: flex-start; line-height: 1.5; }
-.tt-ol li > b { width: 20px; height: 20px; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--sx-gr) 35%, var(--sx-ui2)); color: var(--sx-hi); font-size: 11.5px; margin-top: 1px; }
-.tt-ol code { font: 12px ui-monospace, Consolas, monospace; color: var(--sx-hi); background: var(--sx-bg2); border: 1px solid var(--sx-ui3); border-radius: 4px; padding: 0 5px; word-break: break-all; }
-.tt-heard { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; font-size: 12.5px; color: var(--sx-gr-tx);
+.tt-ol li > b { width: 20px; height: 20px; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--sx-gr) 35%, var(--sx-ui2)); color: var(--sx-hi); font-size: 12px; margin-top: 1px; }
+.tt-ol code { font: 12px ui-monospace, Consolas, monospace; color: var(--sx-hi); background: var(--sx-bg2); border: 1px solid var(--sx-ui3); border-radius: 6px; padding: 0 5px; word-break: break-all; }
+.tt-heard { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; font-size: 13px; color: var(--sx-gr-tx);
   background: color-mix(in srgb, var(--sx-gr) 10%, var(--sx-bg2)); border: 1px solid color-mix(in srgb, var(--sx-gr) 45%, transparent); }
 .tt-heard.bad { color: var(--sx-ye-tx); background: color-mix(in srgb, var(--sx-ye) 8%, var(--sx-bg2)); border-color: color-mix(in srgb, var(--sx-ye) 45%, transparent); }
 .tt-heard.quiet { color: var(--sx-tx1b); background: var(--sx-bg2); border-color: var(--sx-ui3); }
-.tt-sched { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 7px 10px; border-radius: 9px; font-size: 12.5px; line-height: 1.4; margin: 6px 0 8px;
+.tt-sched { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 7px 10px; border-radius: 10px; font-size: 13px; line-height: 1.4; margin: 6px 0 8px;
   color: var(--sx-gr-tx); background: color-mix(in srgb, var(--sx-gr) 8%, var(--sx-bg2)); border: 1px solid color-mix(in srgb, var(--sx-gr) 40%, transparent); }
 .tt-sched.bad { color: var(--sx-ye-tx); background: color-mix(in srgb, var(--sx-ye) 7%, var(--sx-bg2)); border-color: color-mix(in srgb, var(--sx-ye) 40%, transparent); }
 .tt-sched em { display: block; font-style: normal; color: var(--sx-tx1b); }
 .tt-sched .tt-ic { flex: none; }
 .tt-sched > .tt-grow { min-width: 0; flex: 1 1 220px; }
 .tt-sched .tt-link { white-space: normal; text-align: left; }
-.tt-key { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 9px; font-size: 12.5px; color: var(--sx-tx1b); line-height: 1.45;
+.tt-key { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 10px; font-size: 13px; color: var(--sx-tx1b); line-height: 1.45;
   background: color-mix(in srgb, var(--sx-ye) 6%, var(--sx-bg2)); border: 1px solid color-mix(in srgb, var(--sx-ye) 35%, transparent); }
 .tt-key .tt-ic { color: var(--sx-ye); margin-top: 2px; }
 
 /* the top-bar entry: Stash's own nav button, a small badge for the job */
-.tt-nav .tt-navjob { display: inline-block; min-width: 18px; margin-left: 5px; padding: 0 5px; border-radius: 6px; font-size: 11.5px; font-weight: 700; line-height: 17px;
+.tt-nav .tt-navjob { display: inline-block; min-width: 18px; margin-left: 5px; padding: 0 5px; border-radius: 6px; font-size: 12px; font-weight: 700; line-height: 17px;
   text-align: center; vertical-align: middle; font-variant-numeric: tabular-nums; }
 .tt-nav .tt-navjob:empty { display: none; }
-.tt .tt-yourh { margin: 4px 0 0; font-size: 15px; font-weight: 600; color: var(--sx-hi); }
+.tt .tt-yourh { margin: 4px 0 0; font-size: 16px; font-weight: 600; color: var(--sx-hi); }
 .tt .tt-recfold > summary { cursor: pointer; padding: 8px 2px; color: var(--sx-tx2); font-size: 13px; }
 .tt .tt-recfold > summary:hover { color: var(--sx-hi); }
 .tt-nav .tt-navjob[data-k="run"] { background: color-mix(in srgb, var(--sx-cy) 22%, transparent); color: var(--sx-cy-tx); border: 1px solid color-mix(in srgb, var(--sx-cy) 55%, transparent); }
@@ -4569,20 +4885,21 @@
 /* 0.2.0: the icon button beside Statistics. 0.6.1: the percentage beside the icon, plain text (no badge on its corner) */
 .tt-navr .tt-navbtn { position: relative; gap: 6px; }
 .tt-navr .tt-navico { width: 1.1em; height: 1.1em; display: block; flex: none; }
+/* !important: beats the badge's own boxed look (.tt-nav .tt-navjob[data-k], more specific) on the right-hand bar, where it is text only */
 .tt-navr .tt-navjob { margin: 0; min-width: 0; padding: 0; border: 0 !important; background: none !important; font-size: 12px; line-height: 1; pointer-events: none; }
 .tt-navr .tt-navjob[data-k="run"] { color: var(--sx-cy-tx); }
 .tt-navr .tt-navjob[data-k="miss"] { color: var(--sx-ye-tx); }
 /* 0.6.0: Autopilot's switch beside the Tasks button; green on, cyan while a task runs, yellow when the scheduler is not there */
-.tt-apsw { display: inline-flex; align-items: center; gap: 6px; align-self: center; height: 26px; margin: 0 10px 0 4px; padding: 0 9px 0 6px; border-radius: 13px;
-  font-size: 11.5px; font-weight: 600; letter-spacing: .02em; line-height: 1; cursor: pointer; white-space: nowrap;
+.tt-apsw { display: inline-flex; align-items: center; gap: 6px; align-self: center; height: 26px; margin: 0 10px 0 4px; padding: 0 9px 0 6px; border-radius: 8px;
+  font-size: 12px; font-weight: 600; letter-spacing: .02em; line-height: 1; cursor: pointer; white-space: nowrap;
   color: var(--sx-tx2); background: var(--sx-bg2); border: 1px solid var(--sx-ui3); }
 .tt-apsw:hover { color: var(--sx-hi); border-color: var(--sx-tx3, var(--sx-ui3)); }
 .tt-apsw:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: 2px; }
-.tt-apsw i { position: relative; flex: none; width: 22px; height: 13px; border-radius: 7px; background: var(--sx-ui3); }
-.tt-apsw i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 9px; height: 9px; border-radius: 50%; background: var(--sx-tx2); transition: left .15s; }
+.tt-apsw i { position: relative; flex: none; width: 26px; height: 15px; border-radius: 8px; background: var(--sx-ui3); }
+.tt-apsw i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--sx-tx2); transition: left .15s; }
 .tt-apsw[aria-checked="true"] { color: var(--sx-gr-tx); border-color: color-mix(in srgb, var(--sx-gr) 55%, transparent); background: color-mix(in srgb, var(--sx-gr) 10%, var(--sx-bg2)); }
 .tt-apsw[aria-checked="true"] i { background: var(--sx-gr); }
-.tt-apsw[aria-checked="true"] i::after { left: 11px; background: var(--sx-paper); }
+.tt-apsw[aria-checked="true"] i::after { left: 13px; background: var(--sx-paper); }
 .tt-apsw[data-k="run"] { color: var(--sx-cy-tx); border-color: color-mix(in srgb, var(--sx-cy) 55%, transparent); background: color-mix(in srgb, var(--sx-cy) 10%, var(--sx-bg2)); }
 .tt-apsw[data-k="run"] i { background: var(--sx-cy); }
 .tt-apsw[data-k="run"] i::after { animation: tt-appulse 1.6s ease-in-out infinite; }
@@ -4601,14 +4918,15 @@
 .tt-apbig { font-weight: 600; padding: 6px 12px; }
 .tt-apbig .tt-ic { color: var(--sx-or); }
 .tt-apbig.on i { background: var(--sx-gr); }
-.tt-apline { min-width: 0; flex: 1 1 260px; color: var(--sx-tx1b); font-size: 13.5px; line-height: 1.45; }
+.tt-apline { min-width: 0; flex: 1 1 260px; color: var(--sx-tx1b); font-size: 14px; line-height: 1.45; }
 .tt-apbody { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .tt-aptree { display: flex; flex-direction: column; gap: 4px; }
 .tt-apr { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--sx-bg2); border: 1px solid var(--sx-deep); font-size: 13px; min-width: 0; }
 .tt-apr > .tt-ic { color: var(--c); flex: none; }
 .tt-apr > b { flex: none; font-weight: 600; color: var(--sx-hi); white-space: nowrap; }
 .tt-apr > .tt-muted { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
-.tt-apr.off > .tt-ic, .tt-apr.off .tt-pill { opacity: .5; }
+.tt-apr.off > .tt-ic { opacity: .5; }
+.tt-apr.off .tt-pill { color: var(--sx-tx2); border-color: var(--sx-deep); }
 .tt-apr.off b { color: var(--sx-tx1b); font-weight: 500; }
 .tt-apr.cur { border-color: color-mix(in srgb, var(--sx-cy) 60%, transparent); background: color-mix(in srgb, var(--sx-cy) 8%, var(--sx-bg2)); }
 .tt-apr .tt-apt { display: flex; gap: 10px; flex: none; margin-left: auto; }
@@ -4622,13 +4940,23 @@
   .tt-apsw span { display: none; }
   .tt-apsw { padding: 0 5px; margin: 0 4px 0 0; }
 }
+/* 0.10.2 (user, a phone screenshot: "fix this mobile view of tasks toolkit autopilot alignment"): in the
+   phone menu the switch sits inside the Tasks tile, centred under its label like Todo's and Downloads'
+   counts (it fell below the tile at the left: margin auto cannot centre an inline-flex button in a block),
+   a size up and with its word */
+@media (max-width: 575.98px) {
+  .top-nav .tt-navm { display: flex; flex-direction: column; align-items: center; }
+  .top-nav .tt-navm > a { width: 100%; }
+  .top-nav .tt-navm .tt-apsw { height: 30px; margin: -18px auto 14px; padding: 0 11px 0 7px; border-radius: 8px; position: relative; z-index: 1; }
+  .top-nav .tt-navm .tt-apsw span { display: inline; }
+}
 
 
 /* 0.9.0: the calmer page (user: "very dense full of text ... hard to use and
    intimidating"): one column, a sentence for now, Routines and Autopilot side
    by side, the rest folded */
 .tt-one { width: 100%; max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
-.tt-one > section > .tt-sh h2 { font-size: 15px; font-weight: 650; }
+.tt-one > section > .tt-sh h2 { font-size: 16px; font-weight: 650; }
 .tt-now { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 18px 20px; }
 .tt-now > .tt-grow { flex: 1 1 200px; }
 .tt-nowic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; flex: none; color: var(--sx-cy);
@@ -4641,12 +4969,12 @@
 .tt-now .tt-track { margin-top: 10px; }
 .tt-setup { padding: 14px 16px; border-color: color-mix(in srgb, var(--sx-bl) 40%, var(--sx-line)); }
 .tt-setuph { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.tt-setuph h2 { font-size: 15px; font-weight: 650; color: var(--sx-hi); white-space: nowrap; }
+.tt-setuph h2 { font-size: 16px; font-weight: 650; color: var(--sx-hi); white-space: nowrap; }
 .tt-setup ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .tt-setup li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 10px 12px; border-radius: 10px; background: var(--sx-bg2); }
 .tt-setup li > .tt-grow { display: flex; flex-direction: column; gap: 2px; }
-.tt-setup li b { color: var(--sx-hi); font-weight: 600; font-size: 13.5px; }
-.tt-setup li > .tt-grow > span { color: var(--sx-tx2); font-size: 12.5px; }
+.tt-setup li b { color: var(--sx-hi); font-weight: 600; font-size: 14px; }
+.tt-setup li > .tt-grow > span { color: var(--sx-tx2); font-size: 13px; }
 .tt-setup li.done b { color: var(--sx-tx1b); font-weight: 500; }
 .tt-stepn { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
   color: var(--sx-bl-tx); border: 1px solid color-mix(in srgb, var(--sx-bl) 50%, transparent); }
@@ -4657,15 +4985,15 @@
 .tt-lane { padding: 14px 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 9px; }
 .tt-laneh { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; }
 .tt-laneh > .tt-ic { color: var(--c); width: 18px; height: 18px; }
-.tt-laneh h2 { font-size: 15px; font-weight: 650; color: var(--sx-hi); }
+.tt-laneh h2 { font-size: 16px; font-weight: 650; color: var(--sx-hi); }
 .tt-lane .tt-tog.on i { background: var(--c); }
 .tt-lanetag { font-size: 12px; color: var(--sx-tx2); }
 .tt-lanetag.on { color: var(--sx-bl-tx); }
 .tt-lanep { color: var(--sx-tx1b); font-size: 13px; }
-.tt-lanenow { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 9px; background: var(--sx-bg2); font-size: 13px; color: var(--sx-tx); }
+.tt-lanenow { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 10px; background: var(--sx-bg2); font-size: 13px; color: var(--sx-tx); }
 .tt-lanenow .tt-ic { color: var(--c); width: 14px; height: 14px; margin-top: 3px; }
 .tt-lanenow b { color: var(--sx-hi); font-weight: 600; }
-.tt-lanewarn { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; width: 100%; font-size: 12.5px; color: var(--sx-ye-tx); }
+.tt-lanewarn { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; width: 100%; font-size: 13px; color: var(--sx-ye-tx); }
 .tt-lanewarn > .tt-grow { flex: 1 1 150px; }
 .tt-lanewarn.info { color: var(--sx-bl-tx); }
 .tt-lanewarn .tt-ic { width: 14px; height: 14px; }
@@ -4681,23 +5009,23 @@
 .tt-fdh:hover { background: color-mix(in srgb, var(--sx-hi) 4%, transparent); }
 .tt-fdh:focus-visible { outline: 2px solid var(--sx-bl); outline-offset: -2px; }
 .tt-fdh > .tt-ic:first-child { color: var(--c); }
-.tt-fdh b { font-weight: 600; color: var(--sx-hi); font-size: 13.5px; }
-.tt-fdn { font-size: 12px; color: var(--sx-tx1b); font-variant-numeric: tabular-nums; padding: 0 7px; border-radius: 9px; background: var(--sx-ui); }
+.tt-fdh b { font-weight: 600; color: var(--sx-hi); font-size: 14px; }
+.tt-fdn { font-size: 12px; color: var(--sx-tx1b); font-variant-numeric: tabular-nums; padding: 0 7px; border-radius: 6px; background: var(--sx-ui); }
 .tt-fdh > .tt-ic:last-child { color: var(--sx-tx2); transition: transform .15s; }
 .tt-fd.open .tt-fdh > .tt-ic:last-child { transform: rotate(180deg); }
 .tt-fdb { padding: 0 8px 8px; }
 .tt-fdb .tt-row { background: var(--sx-ui); }
 .tt-fdb .tt-act { padding: 4px 6px; }
-.tt-fine { list-style: none; margin: 0; padding: 2px 6px 4px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--sx-tx1b); }
+.tt-fine { list-style: none; margin: 0; padding: 2px 6px 4px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--sx-tx1b); }
 .tt-rinfo { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
-.tt-rinfo > span { color: var(--sx-tx1b); font-size: 12.5px; }
+.tt-rinfo > span { color: var(--sx-tx1b); font-size: 13px; }
 .tt-rinfo .tt-pills { justify-content: flex-start; flex-wrap: wrap; }
 .tt-more .tt-ic { transition: transform .15s; }
 .tt-more.on .tt-ic { transform: rotate(180deg); }
 .tt-rhead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.tt-rhead h2 { font-size: 17px; font-weight: 650; color: var(--sx-hi); }
+.tt-rhead h2 { font-size: 18px; font-weight: 650; color: var(--sx-hi); }
 .tt-rhead p { margin-top: 2px; color: var(--sx-tx1b); font-size: 13px; }
-.tt-rsteps { color: var(--sx-tx1b); font-size: 12.5px; line-height: 1.5; margin: 0; }
+.tt-rsteps { color: var(--sx-tx1b); font-size: 13px; line-height: 1.5; margin: 0; }
 .tt-rc.paused .tt-rsteps { color: var(--sx-tx2); }
 .tt-when b { color: var(--sx-tx); font-weight: 600; }
 .tt-when > span:not(.tt-where)::before { content: "·"; margin-right: 6px; color: var(--sx-tx2); }
@@ -4707,7 +5035,7 @@
 .tt-one .tt-banner { flex-wrap: wrap; }
 .tt-one .tt-banner > .tt-grow { flex: 1 1 220px; }
 .tt-seg button .tt-ic { vertical-align: -2px; margin-right: 5px; }
-.tt-sth { font-size: 12.5px; font-weight: 600; color: var(--sx-tx1b); margin: 2px 0 -6px; }
+.tt-sth { font-size: 13px; font-weight: 600; color: var(--sx-tx1b); margin: 2px 0 -6px; }
 @media (prefers-reduced-motion: reduce) { .tt-fdh > .tt-ic:last-child, .tt-more .tt-ic { transition: none; } }
 /* tablets: the side column under the main one */
 @media (max-width: 991.98px) { .tt-side { max-width: none; flex-basis: 100%; } .tt-rgrid { grid-template-columns: minmax(0, 1fr); } }
@@ -4724,7 +5052,9 @@
   .tt-hero { padding: 14px; gap: 10px; }
   .tt-hero .tt-btn.tt-big { width: 100%; justify-content: center; min-height: 48px; flex-wrap: wrap; }
   .tt-flow > span:not(.tt-fs), .tt-flow > .tt-grow { display: none; }
-  .tt-row { gap: 8px; padding: 9px 8px; }
+  /* 0.10.3: 36px columns + the 8px gap = a 44px pitch, so the chevron's and Run's 44px areas meet instead of overlapping (Run won the strip) */
+  .tt-row { gap: 8px; padding: 9px 8px; grid-template-columns: 20px 18px minmax(0, 1fr) auto 36px 36px; }
+  .tt-row > .tt-ib { justify-self: center; }
   .tt-lanes { grid-template-columns: minmax(0, 1fr); }
   .tt-now { padding: 14px; }
   .tt-now .tt-btn.tt-big { width: 100%; justify-content: center; min-height: 46px; }
@@ -4744,6 +5074,9 @@
   /* 0.8.1: phone hit areas: ticks, small icon buttons and segments at 44 px through their ::before (no layout change) */
   .tt-box, .tt-ib, .tt-seg button, .tt-x { position: relative; }
   .tt-box::before, .tt-ib::before, .tt-seg button::before, .tt-x::before { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+  /* 0.10.3: Move up, Move down and Take out sit 2px apart: each area stops at the gap, so a tap never lands on its neighbour */
+  .tt-qacts { gap: 8px; }
+  .tt-qacts .tt-ib::before { width: calc(100% + 8px); }
   .tt.tt-veil { padding: 0; }
   .tt-sheet, .tt-sheet.tt-wide { width: 100%; border-radius: 0; min-height: 100%; }
   .tt-rgrid { grid-template-columns: minmax(0, 1fr); }

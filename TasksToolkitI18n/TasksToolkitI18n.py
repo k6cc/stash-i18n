@@ -99,7 +99,7 @@ except ImportError:          # Windows: no scheduler there (it needs fork)
     fcntl = None
 
 PLUGIN_ID = "TasksToolkitI18n"
-PLUGIN_VERSION = "0.10.1-1"
+PLUGIN_VERSION = "0.11.1-1"
 EVENTS_MAX = 100          # the newest events kept, oldest dropped
 STEPS_MAX = 40            # steps kept per run
 RUNS_MAX = 50             # routines with a run on record
@@ -107,7 +107,7 @@ NAME_MAX = 60
 TEXT_MAX = 300
 EVENTS = ("start", "step", "done", "failed", "missed")
 RESULTS = ("ok", "failed", "stopped", "skipped")
-LOCK_WAIT_S = 10
+LOCK_WAIT_S = 40          # 0.11.1 (D3): longer than a stuck lock lasts, or the writers behind one gave up just before it was free
 LOCK_STALE_S = 30
 AT_FIRST_DAYS = 7         # no Auto tag on record yet: what was added in the last week
 AT_MAX_FOLDERS = 300      # folders per Auto tag (Stash ORs one path filter each); more: several runs
@@ -210,6 +210,10 @@ def lock_take_over(path, stale_s):
     the moved file is checked afterwards: if it is not the stale one judged
     (someone took over and locked in between), it is put back."""
     try:
+        # 1.3.0 / 0.11.1 (D3): the age first. Opening a live lock on Windows keeps
+        # its owner from deleting it, and it then stayed behind held by nobody
+        if time.time() - os.path.getmtime(path) <= stale_s:
+            return False
         with open(path, "r", encoding="ascii", errors="replace") as f:
             seen = f.read()
         if time.time() - os.path.getmtime(path) <= stale_s:
@@ -284,7 +288,11 @@ class Lock(object):
                 os.write(fd, self.token.encode("ascii"))
                 os.close(fd)
                 return self
-            except FileExistsError:
+            except (FileExistsError, PermissionError) as e:
+                # 0.11.1 (D3): Windows says "access denied" for a lock being deleted;
+                # anywhere else that is a folder this may not write in
+                if not isinstance(e, FileExistsError) and os.name != "nt":
+                    raise
                 # 1.2.0 / 0.10.0 (G4-D5): moved aside and checked, not removed
                 if lock_take_over(self.path, LOCK_STALE_S):
                     continue
@@ -301,10 +309,14 @@ class Lock(object):
 
     def __exit__(self, *exc):
         if self.holder() == self.token:
-            try:
-                os.remove(self.path)
-            except OSError:
-                pass
+            for i in range(20):
+                try:
+                    os.remove(self.path)
+                    break
+                except PermissionError:
+                    time.sleep(0.05)      # 0.11.1 (D3): Windows, another writer looking at it
+                except OSError:
+                    break
         return False
 
 
@@ -991,7 +1003,8 @@ def changed_paths(roots, since_s, limit=SCAN_DIRS_MAX):
     """Pure but for the disk: what changed under `roots` since `since_s`
     (seconds), as paths for one scan: a folder whose files and subfolders are
     all new (a new folder) whole; else its new files one by one, a folder
-    with SCAN_DIR_FILES or more new files whole. A library root is never
+    with SCAN_DIR_FILES or more new files whole; a folder that was moved in
+    whole (0.11.0: its change time is new, its modified time is not). A library root is never
     given whole: its new files and folders are. None when more than
     SCAN_PATHS_MAX paths remain after grouping (the caller scans the scope
     whole), and {"walked": n} beside them."""
@@ -1018,6 +1031,13 @@ def changed_paths(roots, since_s, limit=SCAN_DIRS_MAX):
             except OSError:
                 continue
         is_root = _norm_path(d) in root_set
+        if not is_root and here.st_mtime <= since_s < _when(here):
+            # 0.11.0 (review 2026-12-22, J2): moved in as a whole. A move sets the
+            # folder's own change time only: everything in it keeps its old times,
+            # so nothing inside looked new and the folder was never scanned.
+            # (A file added or removed in place sets the modified time as well.)
+            out.append(d)
+            continue
         if _when(here) <= since_s:
             # nothing was added or removed here; deeper folders may still have changed
             stack.extend(x.path for x in subdirs)
@@ -1183,6 +1203,7 @@ def scan_done(root, job):
 THIS_FILE = os.path.abspath(__file__)
 SCHED_POLL_S = 30
 SCHED_MISSED_MS = 6 * 3600000        # later than this: not run, noted "missed"
+SCHED_GAPS_MAX = 60                  # the newest times without a scheduler kept (0.11.0)
 SCHED_CHECK_S = 300                  # how often it asks Stash whether the plugin is still on
 SCHED_IDLE_MAX_S = 12 * 3600         # an empty queue waited for at most this long
 SCHED_JOB_MAX_S = 48 * 3600          # a job followed at most this long
@@ -1550,14 +1571,21 @@ def next_run(s, now, z=None):
     return _sched_at(s, now, z, False)
 
 
-def due_routines(now, routines, last_runs, z=None, since=0):
+def off_ms(gaps, a, b):
+    """How long the scheduler was not running between a and b. gaps: [[from, to], ...] (ms)."""
+    return sum(max(0, min(b, _num(g[1])) - max(a, _num(g[0]))) for g in gaps or [] if isinstance(g, (list, tuple)) and len(g) == 2)
+
+
+def due_routines(now, routines, last_runs, z=None, since=0, gaps=None):
     """Pure: what the scheduler should do now. A list of {r, due, state},
     oldest due first. state: "due" (run it), "missed" (its time passed more
     than SCHED_MISSED_MS ago while the scheduler was not running: noted,
     not run) or "old" (due before the scheduler first ran: dropped without
     a word). Only routines set to run in Stash, on, with a timer; a due from
     before the routine was made or last changed, or one already handled
-    (last_runs[id].due), does not count, as on the page (dueState)."""
+    (last_runs[id].due), does not count, as on the page (dueState).
+    gaps (0.11.0, J4): when the scheduler was not running; only that time
+    counts as late, so a routine another one kept waiting still runs."""
     out = []
     for r in routines or []:
         if not r.get("on") or r.get("where") != "server" or (r.get("sched") or {}).get("freq") == "hand":
@@ -1568,7 +1596,8 @@ def due_routines(now, routines, last_runs, z=None, since=0):
         rec = (last_runs or {}).get(r.get("id")) or {}
         if d <= max(_num(r.get("created")), _num(r.get("edited")), _num(r.get("takenDue")), _num(r.get("skipDue")), _num(rec.get("due"))):
             continue
-        state = "due" if now - d <= SCHED_MISSED_MS else "missed" if d > since else "old"
+        late = now - d if gaps is None else off_ms(gaps, d, now)
+        state = "due" if late <= SCHED_MISSED_MS else "missed" if d > since else "old"
         out.append({"r": r, "due": d, "state": state})
     return sorted(out, key=lambda x: x["due"])
 
@@ -1590,6 +1619,10 @@ def in_night(h, a, b):
 
 
 # ── Running a routine ───────────────────────────────────────────────────────
+
+# 0.11.0 (J3): Stash forgets its jobs when it restarts, so this is no proof that the job finished
+LOST = "ended, result unknown: Stash no longer lists the job"
+
 
 class StopRun(Exception):
     """The whole run stops: Stash does not answer, or the scheduler stops."""
@@ -1680,7 +1713,8 @@ class Runner(object):
             self.sleep()
 
     def wait_job(self, job):
-        """(result, text) of Stash's job once it ended."""
+        """(result, text) of Stash's job once it ended. A job Stash no longer
+        has is ("ok", LOST): how it ended is not known."""
         start, misses = self.now(), [0]
         while True:
             self.check_stop()
@@ -1688,11 +1722,11 @@ class Runner(object):
                 d = self.ask(Q_JOB, {"id": str(job)}, misses)
             except GqlError:
                 # findJob refuses an id it no longer has on some versions
-                return "ok", "Stash no longer lists the job"
+                return "ok", LOST
             if d is not None:
                 f = d.get("findJob")
                 if not f:
-                    return "ok", "Stash no longer lists the job"
+                    return "ok", LOST
                 st = f.get("status")
                 if st == "FINISHED":
                     return "ok", ""
@@ -1798,7 +1832,8 @@ class Runner(object):
         job = str(r["job"])
         self.env.get("started", lambda j, x: None)(job, {})
         res, text = self.wait_job(job)
-        if res == "ok":
+        # 0.11.0 (J3): a job Stash lost (it restarted) may not have reached every file: the mark stays, at worst one scan runs twice
+        if res == "ok" and text != LOST:
             scan_done(self.root, job)
         return res, text or clean(r.get("label") or "", TEXT_MAX), job
 
@@ -1830,7 +1865,7 @@ class Runner(object):
             # due stops Autopilot's (it had no job to look at)
             self.env.get("started", lambda j, x: None)(job, {})
             res, text = self.wait_job(job)
-            if res != "ok":
+            if res != "ok" or text == LOST:
                 return res, text, job
             done = autotag_done(self.root, job)
             if not done.get("more"):
@@ -1839,17 +1874,35 @@ class Runner(object):
             self.note(name, "step", label, "ok", clean(r.get("label") or "", TEXT_MAX), job, "autotag")
         return "ok", "stopped after %d parts" % SCHED_AT_PARTS, ""
 
-    def run_routine(self, r, plugins):
+    def heavy_waits(self, d):
+        """0.11.0 (J4): a heavy step of a routine due in the night that only
+        gets its turn by day: it waits for the next night."""
+        g = self.env.get("guards") or GUARDS
+        if not (self.env.get("due") and d.get("heavy") and g.get("night")):
+            return False
+        a, b, z = _num(g.get("from"), 1), _num(g.get("to"), 8), self.env.get("z")
+        return in_night(local_dt(self.env["due"], z).hour, a, b) and not in_night(local_dt(self.now(), z).hour, a, b)
+
+    def run_routine(self, r, plugins, rec=None):
         """Run one routine; its notes as the script left them. Returns
-        {result, ok, failed, of, text}."""
+        {result, ok, failed, of, text}. 0.11.0 (J4): rec ({steps, i, ok,
+        failed}) goes on with a run that was cut off or held, after its first
+        i steps; "left" in the answer names the steps a run that broke off
+        did not finish; "held": the heavy ones wait for the night."""
         name = sh_safe(r.get("name")) or "Routine"
-        steps = [k for k in r.get("steps") or [] if step_def(k)]
-        self.note(name, "start", text="run by Stash's scheduler (Tasks Toolkit %s); a scene playing cannot be seen from here, "
-                                      "so that guard does not apply" % PLUGIN_VERSION)
-        ok = failed = 0
+        steps = [k for k in (rec or r).get("steps") or [] if step_def(k)]
+        i, ok, failed = (min(len(steps), _num(rec.get("i"))), _num(rec.get("ok")), _num(rec.get("failed"))) if rec else (0, 0, 0)
+        self.note(name, "start", text="goes on after step %d of %d" % (i, len(steps)) if rec else
+                  "run by Stash's scheduler (Tasks Toolkit %s); a scene playing cannot be seen from here, "
+                  "so that guard does not apply" % PLUGIN_VERSION)
+        stepped = self.env.get("stepped", lambda i, ok, failed: None)
         try:
-            for k in steps:
+            for k in steps[i:]:
                 d = step_def(k)
+                if self.heavy_waits(d):
+                    text = "%d of %d steps ok; the rest is heavy work and waits for the night" % (ok, len(steps))
+                    self.note(name, "done", text=text)
+                    return {"result": "held", "ok": ok, "failed": failed, "of": len(steps), "text": text, "left": steps[i:]}
                 self.env.get("beat", lambda s: None)(d["name"])
                 res, text, job = self.run_step(k, plugins, name, r)
                 if res == "stopped":
@@ -1862,6 +1915,8 @@ class Runner(object):
                     failed += 1
                     if r.get("onFail") != "continue":
                         break
+                i += 1
+                stepped(i, ok, failed)
         except Exception as e:
             if isinstance(e, StopRun) and str(e) == AP_PAUSED:
                 # 0.6.0: the Autopilot switch went off; the routine is due
@@ -1874,7 +1929,7 @@ class Runner(object):
             # anything unforeseen: the run ends, said in its notes
             text = clean("%s%s; %d of %d steps ok" % ("" if isinstance(e, StopRun) else "error: ", e, ok, len(steps)), TEXT_MAX)
             self.note(name, "failed", text=text)
-            return {"result": "failed", "ok": ok, "failed": failed, "of": len(steps), "text": text}
+            return {"result": "failed", "ok": ok, "failed": failed, "of": len(steps), "text": text, "left": steps[i:]}
         text = "%d of %d steps ok" % (ok, len(steps))
         self.note(name, "failed" if failed else "done", text=text)
         return {"result": "failed" if failed else "ok", "ok": ok, "failed": failed, "of": len(steps), "text": text}
@@ -1927,8 +1982,8 @@ KIT_SAVES = ("SceneToolkit",)
 # The tree: (key, every ms, keys whose newer good end makes it due now).
 # Its order is the priority: new files, what they need, the toolkits'
 # reads, archiving after its scan, backups, the long ones last.
-# 0.6.6 (the user's decision after the 2026-11-03 audit): Autopilot runs only
-# reads, so a toolkit scan that may save (KIT_SAVES) is not in the tree. It
+# 0.6.6 (the user's decision after the 2026-11-03 audit): of the toolkits' scans
+# Autopilot runs only those that read, so a toolkit scan that may save (KIT_SAVES) is not in the tree. It
 # stays a step a routine can have (built by the user, or one that has it).
 AP_TREE = (
     ("scan", 6 * AP_H, ()),
@@ -2333,6 +2388,24 @@ def plugin_list(q):
         return None
 
 
+def cut_off(rec, at):
+    """0.11.0 (J4): what a routine's record becomes when a restart cut it off
+    at `at`. It goes on by itself (go) unless the same step was cut before:
+    a step that takes Stash down must not do so again and again. A record
+    from before 0.11.0 has no steps, so nothing to go on with."""
+    steps, i = rec.get("steps") or [], _num(rec.get("i"))
+    left = steps[i:]
+    text = "cut off by a restart after %d of %d steps" % (i, len(steps)) if steps else "cut off by a restart"
+    return {"result": "cut" if left or not steps else "ok", "end": at, "left": left, "text": text if left or not steps else "%d of %d steps ok" % (_num(rec.get("ok")), len(steps)),
+            "go": bool(left) and rec.get("cutAt") != i, "cutAt": i}
+
+
+def rest_open(r, rec):
+    """Whether a run of routine r left steps that can still be run: nothing
+    ran them from the page (restDue) and the routine was not edited since."""
+    return bool(rec.get("left")) and rec.get("result") in ("cut", "held", "failed") and _num(r.get("edited")) <= _num(rec.get("at")) and _num(r.get("restDue")) < _num(rec.get("due"))
+
+
 class Scheduler(object):
     """The daemon's loop. Injected for tests: q (GraphQL), sleep, now,
     file_path (the plugin file whose version and presence it checks)."""
@@ -2348,15 +2421,48 @@ class Scheduler(object):
         self.cfg = None
         st = read_json_file(sched_path(root, "json"))
         t = self.now()
-        self.state = {"v": 1, "runs": st.get("runs") if isinstance(st.get("runs"), dict) else {},
+        # 0.11.0 (J4): when no scheduler ran, newest last: only that makes a routine late
+        seen = max(_num(st.get("lastTick")), _num(st.get("stoppedAt")))
+        gaps = [g for g in st.get("gaps") if isinstance(g, list) and len(g) == 2] if isinstance(st.get("gaps"), list) else [[0, _num(st.get("firstStarted")) or t]]
+        if seen and seen < t:
+            gaps.append([seen, t])
+        self.state = {"v": 1, "runs": st.get("runs") if isinstance(st.get("runs"), dict) else {}, "gaps": gaps[-SCHED_GAPS_MAX:],
                       "firstStarted": _num(st.get("firstStarted")) or t, "pid": os.getpid() if pid is None else pid,
                       "version": PLUGIN_VERSION, "started": t, "lastTick": 0, "next": None, "running": None,
                       "lastError": "", "stoppedAt": 0, "stopWhy": "", "auth": "", "tz": None,
                       # 0.6.0: Autopilot's record (each step's last end) outlives a restart
                       "ap": dict(st["ap"], cur=None, wait="") if isinstance(st.get("ap"), dict) else {}}
+        # 0.11.0 (J4): a routine the last scheduler was in when it went (a container restart) was cut off
+        self.cut = []
+        for rid, rec in self.state["runs"].items():
+            if not isinstance(rec, dict):
+                continue
+            if rec.get("result") == "running":
+                rec.update(cut_off(rec, max(seen, _num(rec.get("at")))))
+                self.cut.append(rid)
+            if rec.get("result") == "cut" and t - _num(rec.get("end")) > SCHED_MISSED_MS:
+                rec["go"] = False
 
     def stop(self, why):
         self.stop_why = self.stop_why or why
+
+    def todo(self, now, data, z):
+        return due_routines(now, data["routines"], self.state["runs"], z, self.state["firstStarted"], self.state["gaps"])
+
+    def going_on(self, now, data, z):
+        """0.11.0 (J4): the routines to go on with: [(routine, its record)].
+        Cut off by a restart no more than 6 h ago, or held for the night and
+        it is night. Not when the routine was edited, turned off or taken off
+        Stash since, or the page has run the rest (restDue)."""
+        g, out = data["guards"], []
+        night = not g.get("night") or in_night(local_dt(now, z).hour, _num(g.get("from"), 1), _num(g.get("to"), 8))
+        for r in data["routines"]:
+            rec = self.state["runs"].get(r.get("id")) or {}
+            if not rest_open(r, rec) or not r.get("on") or r.get("where") != "server":
+                continue
+            if (rec.get("result") == "cut" and rec.get("go")) or (rec.get("result") == "held" and night):
+                out.append((r, rec))
+        return out
 
     def _nap(self, s):
         # a second at a time, so a stop (SIGTERM) is seen within a second
@@ -2386,10 +2492,10 @@ class Scheduler(object):
         data, z = getattr(self, "ap_data", (None, None))
         if not data:
             return ""
-        due = [x for x in due_routines(self.now(), data["routines"], self.state["runs"], z, self.state["firstStarted"]) if x["state"] == "due"]
+        due = [x["r"] for x in self.todo(self.now(), data, z) if x["state"] == "due"] + [r for r, rec in self.going_on(self.now(), data, z)]
         if not due:
             return ""
-        name = due[0]["r"].get("name") or "a routine"
+        name = due[0].get("name") or "a routine"
         cur = self.state["ap"].get("cur") or {}
         job = str(cur.get("job") or "")
         if not job:
@@ -2401,7 +2507,17 @@ class Scheduler(object):
         j = next((x for x in jobs if x and str(x.get("id")) == job), None)
         if not j or j.get("status") not in ("READY", "RUNNING"):
             return name
-        if cur.get("run") or not ap_stoppable(j.get("description")):
+        if cur.get("run"):
+            # 0.11.0 (J4): Autopilot's archive run (up to hours) is asked, once, to stop after the scene in
+            # hand; the routine runs when it has ended, and archiving carries on after it
+            if not cur.get("asked"):
+                try:
+                    if archive_stop(q, cur["run"]):
+                        cur["asked"] = name
+                except Exception as e:
+                    self.log.warning("archive run not asked to stop: %s", e)
+            return ""
+        if not ap_stoppable(j.get("description")):
             return ""
         try:
             q(Q_STOP, {"id": job})
@@ -2480,6 +2596,10 @@ class Scheduler(object):
         hold = False
         try:
             res, text, job = Runner(q, self.root, env).run_step(k, plugins, AP_NAME)
+            asked = (apst.get("cur") or {}).get("asked")
+            if asked and res != "failed":
+                made_way[:] = [asked]
+                res = "paused"
             if res == "stopped" and (self.ap_off() or made_way):
                 res = "paused"
         except StopRun as e:
@@ -2574,6 +2694,9 @@ class Scheduler(object):
             self.save()
             return ""
         runs = self.state["runs"]
+        if self.state["lastTick"] and now - self.state["lastTick"] > SCHED_CHECK_S * 1000:
+            # the machine slept: no scheduler in that time either
+            self.state["gaps"] = (self.state["gaps"] + [[self.state["lastTick"], now]])[-SCHED_GAPS_MAX:]
         # 0.6.0: the Autopilot switch; off and forgotten, it is back on at night
         try:
             a = ap_read(self.root)
@@ -2596,7 +2719,13 @@ class Scheduler(object):
                 apst["open"] = ""
             apst.update(cur=None, wait="switched off")
         self.ap_data = (data, z)
-        todo = due_routines(now, data["routines"], runs, z, self.state["firstStarted"])
+        noter = Runner(q, self.root, {"now": self.now, "log": self.log})
+        for rid in self.cut:
+            # its run in the notes was left open: closed, saying how far it got
+            rec = runs.get(rid) or {}
+            noter.note(sh_safe(rec.get("name")) or "Routine", "done" if rec.get("result") == "ok" else "failed", text=rec.get("text") or "cut off by a restart")
+        self.cut = []
+        todo = self.todo(now, data, z)
         for x in todo:
             r = x["r"]
             if x["state"] == "due":
@@ -2607,11 +2736,16 @@ class Scheduler(object):
                 Runner(q, self.root, {"now": self.now, "log": self.log}).note(sh_safe(r["name"]) or "Routine", "missed",
                                                                             text="due %s while Stash's scheduler was not running; over 6 h late, so not run" % when)
         due = [x for x in todo if x["state"] == "due"]
-        if due:
-            x = due[0]
-            r = x["r"]
+        rest = [] if due else self.going_on(now, data, z)
+        if due or rest:
+            # 0.11.0 (J4): what is due first, then a run that was cut off or held goes on after its finished steps
+            r, rec = rest[0] if rest else (due[0]["r"], None)
+            x = {"due": _num(rec.get("due"))} if rec else due[0]
             prev = runs.get(r["id"])
-            runs[r["id"]] = {"due": x["due"], "at": now, "end": 0, "result": "running", "name": r["name"], "text": ""}
+            runs[r["id"]] = {"due": x["due"], "at": now, "end": 0, "result": "running", "name": r["name"], "text": "",
+                             "steps": rec["steps"] if rec else [k for k in r.get("steps") or [] if step_def(k)],
+                             "i": _num(rec.get("i")) if rec else 0, "ok": _num(rec.get("ok")) if rec else 0, "failed": _num(rec.get("failed")) if rec else 0,
+                             "cutAt": rec.get("cutAt") if rec else None}
             self.state["running"] = {"id": r["id"], "name": r["name"], "since": now, "step": "", "job": ""}
             self.save()
             self.log.info("running %s (due %s)", r["name"], x["due"])
@@ -2621,11 +2755,17 @@ class Scheduler(object):
                 if self.state.get("running"):
                     self.state["running"]["job"] = str(job or "")
                     self.save()
+
+            def stepped(i, ok, failed):
+                # each finished step is kept at once: a restart goes on after it
+                runs[r["id"]].update(i=i, ok=ok, failed=failed)
+                self.save()
             # 0.9.0: only the scheduler stopping stops a routine; the Autopilot switch does not
             env = {"now": self.now, "sleep": self.sleep_fn, "poll": self.poll, "stopping": self.stopping, "beat": self.beat,
                    "guards": data["guards"], "z": z, "log": self.log, "started": rstarted}
+            env.update(stepped=stepped, due=x["due"])
             try:
-                res = Runner(q, self.root, env).run_routine(r, plugin_list(q) or self.plugins or {})
+                res = Runner(q, self.root, env).run_routine(r, plugin_list(q) or self.plugins or {}, rec)
             except Exception as e:
                 self.log.exception("routine %s", r["name"])
                 res = {"result": "failed", "text": clean("the scheduler hit an error: %s" % e, TEXT_MAX)}
@@ -2636,7 +2776,11 @@ class Scheduler(object):
                 else:
                     runs.pop(r["id"], None)
             else:
-                runs[r["id"]].update(result=res["result"], end=self.now(), text=res.get("text", ""))
+                rr = runs[r["id"]]
+                rr.update(result=res["result"], end=self.now(), text=res.get("text", ""), left=res.get("left") or [])
+                if res["result"] == "failed" and rr["left"] and self.stop_why and not self.user_stopped():
+                    # the container going down stops the scheduler politely: cut off, like a hard stop
+                    rr.update(cut_off(rr, rr["end"]))
             self.state["running"] = None
             t = res.get("text", "")
             self.state["lastError"] = t if res["result"] != "ok" and ("did not answer" in t or "login" in t) else ""
@@ -2651,6 +2795,10 @@ class Scheduler(object):
         self.state["lastTick"] = self.now()
         self.save()
         return ""
+
+    def user_stopped(self):
+        """The page's Stop (or the Stop scheduler task) ended this scheduler, not a restart."""
+        return _num(read_json_file(sched_path(self.root, "conf")).get("stopAsked")) >= self.state["started"]
 
     def loop(self):
         self.save()
@@ -2877,6 +3025,9 @@ def run(args, conn, q=None):
     if mode == "scheduler_status":
         return with_ap(sched_status(root), root)
     if mode == "scheduler_stop":
+        # 0.11.0 (J4): asked for, so a routine it is in does not go on by itself (a restart's does)
+        conf = sched_path(root, "conf")
+        write_atomic(conf, json.dumps(dict(read_json_file(conf), stopAsked=now_ms())))
         return sched_stop(root)
     # 0.6.0: Autopilot's switch
     if mode == "autopilot_status":
