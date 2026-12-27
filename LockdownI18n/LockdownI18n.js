@@ -14,9 +14,55 @@
  * so a page load enforces at once. A plugin cannot truly lock anything; this
  * is a commitment game, and giving up is meant to be possible but visible.
  */
-(function () {
+(function lockdownBoot(asked) {
   "use strict";
   if (window.__LockdownI18nLoaded) return;
+  // 2.34.0: Lockdown 2, the next Lockdown, is its own plugin with a copy of this one's data. Stash loads
+  // this one first, and with both switched on this one used to take the page: switching it back on by
+  // mistake stopped a Lockdown 2 run and resumed this one's run from before the copy. Lockdown 2 notes in
+  // this browser that it is on ("lockdown2On"); then this one stands aside and leaves the page to it.
+  // Stash is asked whether Lockdown 2 is still on: if not, the note goes and the page loads again once.
+  let ld2On = false;
+  try { ld2On = localStorage.getItem("lockdown2On") === "1"; } catch (_) { /* no storage: as before */ }
+  if (ld2On) {
+    fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "{ plugins { id enabled } }" }) })
+      .then((r) => r.json()).then((d) => {
+        const list = d && d.data && d.data.plugins;
+        if (!Array.isArray(list)) return;
+        const p = list.find((x) => x && x.id === "Lockdown2");
+        if (!p || p.enabled === false) { try { localStorage.removeItem("lockdown2On"); } catch (_) { return; } location.reload(); }
+      }).catch(() => { /* asked again on the next load */ });
+    return;
+  }
+  // 2.34.2 (Lockdown 2 review S5): without the note (a browser that never ran Lockdown 2: a new device, a
+  // cleared browser) this one used to take the page, and with Lockdown 2 switched on that stopped its run
+  // there. Stash is asked first which plugins are on: Lockdown 2 on, the note is made and the page left to
+  // it. No answer (Stash slow, an error, 4 s at most): the page is taken as before, so a user of this
+  // Lockdown alone never loses it. The guard is looked at again once the answer is in (lockdownBoot(true)
+  // returns at once when Lockdown 2 took the page meanwhile). The tests load the file synchronously.
+  if (!asked && !window.__LOCKDOWN_I18N_TEST__) {
+    let went = false;
+    const go = () => {
+      if (went) return;
+      went = true;
+      try { lockdownBoot(true); } catch (e) { try { console.error("[Lockdown]", e); } catch (_) { /* no console */ } }
+    };
+    const timer = setTimeout(go, 4000);
+    fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "{ plugins { id enabled } }" }) })
+      .then((r) => r.json()).then((d) => {
+        const list = d && d.data && d.data.plugins;
+        const p = Array.isArray(list) ? list.find((x) => x && x.id === "Lockdown2") : null;
+        if (p && p.enabled !== false && !went) {
+          went = true;
+          clearTimeout(timer);
+          try { localStorage.setItem("lockdown2On", "1"); } catch (_) { /* asked again on the next load */ }
+          return;
+        }
+        clearTimeout(timer);
+        go();
+      }).catch(() => { clearTimeout(timer); go(); });
+    return;
+  }
   window.__LockdownI18nLoaded = true;
 
   // ==================== i18n ====================
@@ -63,7 +109,7 @@
 
   const PLUGIN_ID = "LockdownI18n";
   // the manifest's version; validate.sh checks they agree
-  const PLUGIN_VERSION = "2.33.1-1";
+  const PLUGIN_VERSION = "2.34.2-1";
   // the suite's shared runtime (2.23.0, MAINTENANCE §4.12): GraphQL with a
   // timeout, typing, the keyboard owner and "ago"; since 2.27.8 its toast too
   // (ldToast draws through RT.toast: see there). Not its route signal (the
@@ -100,7 +146,7 @@
   // timeout. A copy with a higher RT_VER replaces an older one. Nothing here writes
   // data, and nothing here can start a device. o: { id: the plugin's id }.
   function suiteRuntime(o) {
-    const RT_VER = 2;
+    const RT_VER = 3;
     const W = typeof window !== "undefined" ? window : null;
     const have = W && W.StashSuite;
     let R = have;
@@ -132,6 +178,9 @@
       // of a patchable Stash page (0.32: PerformerPage, StudioPage, TagPage, GroupPage...)
       onPage: (name, fn) => R.onPage(name, fn),
       uiHost: () => R.uiHost(),
+      // pageTitle(path, name): the browser tab reads "<name> | Stash" on the plugin's
+      // own page (RT_VER 3, 2026-12-15; it read "Stash")
+      pageTitle: (path, name) => R.pageTitle(path, name),
     };
 
     function make() {
@@ -168,15 +217,15 @@
         " #sx-toasts .sx-toast[data-kind=done] { --tk: var(--sx-gr, #879A39); } #sx-toasts .sx-toast[data-kind=warn] { --tk: var(--sx-ye, #D0A215); }" +
         " #sx-toasts .sx-toast[data-kind=error] { --tk: var(--sx-re, #D14D41); }" +
         " #sx-toasts .sx-toast > span { min-width: 0; padding: 3px 0; overflow-wrap: anywhere; }" +
-        " #sx-toasts .sx-toast button { flex: none; font: inherit; margin: 0; border: 0; background: none; cursor: pointer; border-radius: 13px; }" +
-        " #sx-toasts .sx-toast .sx-act { padding: 3px 9px; font-size: 12.5px; font-weight: 600; color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); }" +
+        " #sx-toasts .sx-toast button { flex: none; font: inherit; margin: 0; border: 0; background: none; cursor: pointer; border-radius: 12px; }" +
+        " #sx-toasts .sx-toast .sx-act { padding: 3px 9px; font-size: 13px; font-weight: 600; color: var(--sx-bl-tx, var(--sx-bl, #4385BE)); }" +
         " #sx-toasts .sx-toast .sx-act:hover, #sx-toasts .sx-toast .sx-act:focus-visible { background: rgba(67,133,190,.16); }" +
         " #sx-toasts .sx-toast .sx-x { position: relative; width: 26px; height: 26px; padding: 0; color: var(--sx-tx2, #878580); }" +
         " #sx-toasts .sx-toast .sx-x::before, #sx-toasts .sx-toast .sx-x::after { content: \"\"; position: absolute; left: 8px; right: 8px; top: 12.25px;" +
         " height: 1.5px; border-radius: 1px; background: currentColor; transform: rotate(45deg); }" +
         " #sx-toasts .sx-toast .sx-x::after { transform: rotate(-45deg); }" +
         " #sx-toasts .sx-toast .sx-x:hover, #sx-toasts .sx-toast .sx-x:focus-visible { color: var(--sx-tx, #CECDC3); background: rgba(255,255,255,.08); }" +
-        " #sx-toasts button:focus-visible { outline: 2px solid var(--sx-bl, #4385BE); outline-offset: 1px; }" +
+        " #sx-toasts button:focus-visible { outline: 2px solid var(--sx-bl, #4385BE); outline-offset: 2px; }" +
         " @keyframes sx-toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }" +
         " @media (prefers-reduced-motion: reduce) { #sx-toasts .sx-toast { animation: none; } }" +
         " @media (max-width: 575.98px) { #sx-toasts .sx-toast .sx-x { width: 32px; height: 32px; } #sx-toasts .sx-toast .sx-x::before," +
@@ -374,7 +423,38 @@
         set.add(fn);
         return () => { set.delete(fn); };
       }
-      return { ver: RT_VER, toast, toastTop, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost };
+      // ── the tab's title on a plugin's own page. Stash names its own pages
+      // ("Scenes | Stash") and leaves a plugin's route at its default, "Stash". A
+      // title Stash made (that one, or one ending " | Stash") is replaced there by
+      // "<name> | Stash"; any other title (Lockdown's run title) is left alone. On
+      // leaving, ours goes back to "Stash" for Stash to name the next page. Checked
+      // after every route change and whenever the page's <title> changes.
+      const titles = new Map();
+      let titleMine = "", titleWatch = false;
+      function syncTitle() {
+        if (!D || !W || !W.location) return;
+        const p = String(W.location.pathname || "");
+        let name = "";
+        for (const [path, n] of titles) if (p === path || p.startsWith(path + "/")) { name = n; break; }
+        const cur = String(D.title || "");
+        if (name) {
+          const want = `${name} | Stash`;
+          if (cur !== want && (cur === "" || cur === "Stash" || / \| Stash$/.test(cur) || cur === titleMine)) { D.title = want; titleMine = want; }
+        } else if (titleMine && cur === titleMine) { D.title = "Stash"; titleMine = ""; }
+        else if (titleMine && cur !== titleMine) titleMine = "";
+      }
+      function pageTitle(path, name) {
+        if (!path || !name) return () => {};
+        titles.set(String(path), String(name));
+        onRoute(syncTitle);
+        if (!titleWatch && D && D.head && typeof MutationObserver === "function") {
+          titleWatch = true;
+          try { new MutationObserver(syncTitle).observe(D.head, { childList: true, subtree: true, characterData: true }); } catch (_) {}
+        }
+        syncTitle();
+        return () => { titles.delete(String(path)); syncTitle(); };
+      }
+      return { ver: RT_VER, toast, toastTop, isTextEntry, keysOwner, keysFree, claimKeys, releaseKeys, gql, ago, onRoute, onPage, uiHost, pageTitle };
     }
   }
   const SAVE_MS = 15000;              // progress (watch time, playhead) is written at most this often
@@ -9570,6 +9650,11 @@ body.ld-noff .scene-card-preview-video, body.ld-noff .scene-card .hover-scrubber
     try { api.register.route(PAGE_PATH, LockdownPage); return true; }
     catch (e) { log(`${tc("页面未注册：", "Page not registered:")} ${e.message}`, "error"); return false; }
   })();
+  // 2.34.2 (S5): registered after Stash answered which plugins are on, so the app may have drawn
+  // /lockdown (a reload, a bookmark) before the route was there: the router is asked to look again
+  if (asked && hasPage && location.pathname === PAGE_PATH) {
+    setTimeout(() => { if (!pageEl) window.dispatchEvent(new PopStateEvent("popstate", { state: history.state })); }, 0);
+  }
 
   function showPage() {
     if (location.pathname === PAGE_PATH && pageEl) renderPage();
