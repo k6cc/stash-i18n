@@ -1,6 +1,6 @@
 name: O Stats I18n
-description: "Stash 统计页的 O 统计增强：今日与本周、全部时间与纪录、亮点、活动图表（含 O 日历与观看日历热力图）、表现最佳（演员/标签/工作室按 O 数或观看次数排名）、当日回顾（含 24 小时时间线、会话与图片 O）与媒体库分区（含媒体库增长），并跨设备追踪观看时长与会话。中文/英文跟随 Stash 界面语言。"
-version: 2.3.0-1
+description: "Stash 统计页的 O 统计增强：今日与本周、全部时间与纪录、亮点、活动图表（含 O 日历与观看日历热力图）、表现最佳（演员/标签/工作室按 O 数或观看次数排名）、当日回顾（含 24 小时时间线、会话与图片 O）与媒体库分区（含媒体库增长），并跨设备追踪观看时长与会话；统计页内可直接打开设置弹窗。中文/英文跟随 Stash 界面语言。"
+version: 2.5.0-1
 url: https://discourse.stashapp.cc/t/o-stats/4766/7
 ui:
   javascript:
@@ -46,6 +46,18 @@ settings:
     displayName: 隐藏全部时间与纪录行
     type: BOOLEAN
     description: 隐藏整个「全部时间与纪录」行（O 总数、播放总数、总播放时长、单日最多 O、单日最长时长和平均分钟/O）。默认关闭。
+  06aa_hideTotalOs:
+    displayName: '[全部时间与纪录] 隐藏 O 总数'
+    type: BOOLEAN
+    description: 隐藏「O 总数」卡片。开启「隐藏全部时间与纪录行」时该项无效。默认关闭。
+  06ab_hideTotalPlays:
+    displayName: '[全部时间与纪录] 隐藏播放总数'
+    type: BOOLEAN
+    description: 隐藏「播放总数」卡片。开启「隐藏全部时间与纪录行」时该项无效。默认关闭。
+  06ac_hideTotalPlayDuration:
+    displayName: '[全部时间与纪录] 隐藏总播放时长'
+    type: BOOLEAN
+    description: 隐藏「总播放时长」卡片。超过一天时，下方还会以天为单位显示时长。开启「隐藏全部时间与纪录行」时该项无效。默认关闭。
   06b_hideTopStatsRecordDay:
     displayName: '[全部时间与纪录] 隐藏单日最多 O'
     type: BOOLEAN
@@ -129,7 +141,11 @@ settings:
   20c_sessionMinVideos:
     displayName: '[会话] 构成会话所需视频数'
     type: NUMBER
-    description: 会话至少包含多少个视频才会出现在「当日回顾」中。视频更少的会话仍计入观看时长。默认 2。
+    description: 会话至少包含多少个视频才会在「当日回顾」中单独列出。只有单个视频的会话显示为一条精简行并链接到该视频。视频更少的会话仍计入观看时长。默认 1。
+  20d_showWatchedTime:
+    displayName: '[会话与当日回顾] 显示每个视频的观看时长'
+    type: BOOLEAN
+    description: 在会话列表和「当日回顾」的「查看的内容」列表中显示每个视频的观看时长。会话的总观看时长始终显示。默认关闭。
   21_showLibraryStats:
     displayName: 显示媒体库统计
     type: BOOLEAN

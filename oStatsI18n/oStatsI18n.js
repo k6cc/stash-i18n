@@ -4,7 +4,7 @@
   if (window.__oStatsI18nLoaded) return
   window.__oStatsI18nLoaded = true
 
-  var PLUGIN_VERSION = '2.3.0-1'
+  var PLUGIN_VERSION = '2.5.0-1'
   var PLUGIN_ID = 'oStatsI18n'
   console.log('[oStatsI18n] O Stats I18n v' + PLUGIN_VERSION + ' loaded')
 
@@ -133,7 +133,7 @@
       const saved = data.configuration?.plugins?.oStatsI18n || {}
       const settings = {}
       Object.keys(saved).forEach((key) => {
-        settings[key.replace(/^\d+[a-z]?_/, '')] = saved[key]
+        settings[key.replace(/^\d+[a-z]*_/, '')] = saved[key]
       })
       return settings
     } catch (e) {
@@ -776,6 +776,7 @@
               watchTime: data.watch_time || {},
               imageOHistory: data.image_o_history || {},
               playback: Array.isArray(data.playback) ? data.playback : [],
+              libraryGrowth: data.library_growth || null,
             }
           : { watchTime: data, imageOHistory: {}, playback: [] }
       }
@@ -941,8 +942,53 @@
 
   // "MM/DD/YY" from "YYYY-MM-DD"
   function formatShortDate(dayStr) {
-    const [year, month, day] = dayStr.split('-')
-    return tc(`${year}年${month}月${day}日`, `${month}/${day}/${year.slice(2)}`)
+    if (isZh()) {
+      const [year, month, day] = dayStr.split('-')
+      return `${year}年${month}月${day}日`
+    }
+    return formatDate(parseLocalDate(dayStr), {
+      year: '2-digit',
+      month: '2-digit',
+      day: '2-digit',
+    })
+  }
+
+  // ===== DATE & TIME FORMAT =====
+  // Dates and times follow Stash's language (Settings > Interface), so
+  // English (UK) shows "12 Nov" and 21:42 and English (US) "Nov 12" and
+  // 9:42pm. The browser's language is used until it loads, or if it can't.
+  function validLocale(code) {
+    try {
+      return code && Intl.DateTimeFormat.supportedLocalesOf(code).length > 0
+        ? code
+        : null
+    } catch (e) {
+      return null
+    }
+  }
+  let locale = validLocale(navigator.language) || 'en-US'
+  let uses24HourClock = false
+  function setLocale(code) {
+    locale = validLocale(code) || locale
+    try {
+      const format = new Intl.DateTimeFormat(locale, { hour: 'numeric' })
+      const { hourCycle } = format.resolvedOptions()
+      uses24HourClock = hourCycle
+        ? hourCycle === 'h23' || hourCycle === 'h24'
+        : !format.formatToParts(new Date()).some((p) => p.type === 'dayPeriod')
+    } catch (e) {
+      uses24HourClock = false
+    }
+  }
+  setLocale(locale)
+  const localeReady = callGQL({
+    query: 'query { configuration { interface { language } } }',
+  })
+    .then((data) => setLocale(data.configuration?.interface?.language))
+    .catch((e) => console.warn("[OStats] Couldn't read Stash's language:", e))
+
+  function formatDate(date, options) {
+    return date.toLocaleDateString(locale, options)
   }
 
   // Parse "YYYY-MM-DD" as local midnight. new Date('YYYY-MM-DD') would be
@@ -1755,7 +1801,7 @@
     const weekdayName = (day) =>
       isZh()
         ? `周${'日一二三四五六'[parseLocalDate(day).getDay()]}`
-        : parseLocalDate(day).toLocaleDateString('en-US', { weekday: 'short' })
+        : parseLocalDate(day).toLocaleDateString(locale, { weekday: 'short' })
     const weekdayInitial = (day) =>
       isZh()
         ? '日一二三四五六'[parseLocalDate(day).getDay()]
@@ -2191,11 +2237,17 @@
   // ===== LIBRARY GROWTH =====
   // How the library has grown: the total at the end of each month (or
   // year), as bars like the O and watch time graphs. Videos and storage
-  // come from when each scene was added to Stash, so scenes since deleted
-  // aren't counted; O's come from the O history, and watch time from what
-  // O Stats has tracked.
+  // come from when each scene was added to Stash; O's come from the O
+  // history, and watch time from what O Stats has tracked.
+  //
+  // Stash forgets a deleted scene (and its O's) completely, so every tab's
+  // total at the end of each month is saved in odata.json (osaver.py).
+  // Once a month is over it stays as saved, so deleting a scene only lowers
+  // this month. Months from before they were saved come from what's still
+  // there.
 
-  // Every scene in the library, just when it was added and its files' size
+  // Every scene in the library: the month it was added, when, and the size
+  // of its files
   async function getLibraryGrowthScenes() {
     const data = await callGQL({
       query: `query {
@@ -2204,38 +2256,137 @@
         }
       }`,
     })
-    return data.findScenes?.scenes || []
-  }
-
-  function createLibraryGrowth(
-    parent,
-    libraryScenes,
-    oHistoryCache,
-    watchTimeData,
-  ) {
-    // Added per month: 'YYYY-MM' -> amount
-    const addedByMonth = { videos: {}, storage: {}, os: {}, watch: {} }
-    const addTo = (totals, month, amount) => {
-      totals[month] = (totals[month] || 0) + amount
-    }
-    libraryScenes.forEach((scene) => {
+    const scenes = []
+    ;(data.findScenes?.scenes || []).forEach((scene) => {
       const added = new Date(scene.created_at)
       if (isNaN(added.getTime())) return
-      const month = getLocalDateString(added).slice(0, 7)
-      addTo(addedByMonth.videos, month, 1)
-      addTo(
-        addedByMonth.storage,
-        month,
-        (scene.files || []).reduce((sum, file) => sum + (Number(file.size) || 0), 0),
-      )
+      scenes.push({
+        month: getLocalDateString(added).slice(0, 7),
+        addedMs: added.getTime(),
+        size: (scene.files || []).reduce(
+          (sum, file) => sum + (Number(file.size) || 0),
+          0,
+        ),
+      })
     })
-    Object.keys(oHistoryCache.dayTotals).forEach((day) => {
-      addTo(addedByMonth.os, day.slice(0, 7), oHistoryCache.dayTotals[day])
+    return scenes
+  }
+
+  // 'YYYY-MM' -> the month after it
+  function nextMonthKey(key) {
+    const [year, month] = key.split('-').map(Number)
+    return getLocalDateString(new Date(year, month, 1)).slice(0, 7)
+  }
+
+  // The tabs of Library Growth, all saved month by month
+  const GROWTH_METRICS = ['videos', 'storage', 'os', 'watch']
+
+  // Each tab's total at the end of each month, from the first one to this
+  // one: { 'YYYY-MM': { videos, storage, os, watch } }. This month is
+  // Stash as it is; past months are as saved, or else the month before
+  // plus what was added in it that's still there. The month of the last
+  // save also gets what came after that save: scenes and O's by their
+  // time, watch time by day (it only grows, so the larger of the two).
+  function getLibraryTotals(libraryScenes, oHistoryCache, watchTimeData, saved) {
+    const months = saved?.months || {}
+    const savedMonth = saved?.saved_month || null
+    const savedAtMs = saved?.saved_at ? new Date(saved.saved_at).getTime() : NaN
+    const thisMonth = getLocalDateString(new Date()).slice(0, 7)
+
+    const empty = () => ({ videos: 0, storage: 0, os: 0, watch: 0 })
+    const added = {}
+    const now = empty()
+    const sinceSave = empty()
+    function add(month, metric, amount, timeMs) {
+      added[month] = added[month] || empty()
+      added[month][metric] += amount
+      now[metric] += amount
+      if (month === savedMonth && timeMs > savedAtMs) {
+        sinceSave[metric] += amount
+      }
+    }
+    libraryScenes.forEach(({ month, addedMs, size }) => {
+      add(month, 'videos', 1, addedMs)
+      add(month, 'storage', size, addedMs)
     })
+    ;[oHistoryCache.dayMap, oHistoryCache.imageDayMap].forEach((dayMap) =>
+      dayMap.forEach((events, day) =>
+        events.forEach(({ time }) =>
+          add(day.slice(0, 7), 'os', 1, time.getTime()),
+        ),
+      ),
+    )
     Object.keys(watchTimeData).forEach((day) => {
       const seconds = getWatchSeconds(watchTimeData[day])
-      if (seconds > 0) addTo(addedByMonth.watch, day.slice(0, 7), seconds)
+      if (seconds > 0) add(day.slice(0, 7), 'watch', seconds, NaN)
     })
+
+    const totals = {}
+    const first = Object.keys(added).concat(Object.keys(months)).sort()[0]
+    if (!first) return totals
+    let previous = empty()
+    for (let key = first; key <= thisMonth; key = nextMonthKey(key)) {
+      const value = {}
+      GROWTH_METRICS.forEach((metric) => {
+        const live = previous[metric] + (added[key]?.[metric] || 0)
+        const kept = months[key]?.[metric]
+        if (key === thisMonth) {
+          value[metric] = now[metric]
+        } else if (typeof kept !== 'number') {
+          value[metric] = live
+        } else if (key !== savedMonth) {
+          value[metric] = kept
+        } else if (metric === 'watch') {
+          value[metric] = Math.max(kept, live)
+        } else {
+          value[metric] = kept + sinceSave[metric]
+        }
+      })
+      totals[key] = value
+      previous = value
+    }
+    return totals
+  }
+
+  // Save the totals when they've changed (osaver.py keeps past months as
+  // they were first saved)
+  function saveLibraryTotals(totals, saved) {
+    const thisMonth = getLocalDateString(new Date()).slice(0, 7)
+    const unchanged =
+      saved?.saved_month === thisMonth &&
+      Object.keys(totals).every((key) =>
+        GROWTH_METRICS.every(
+          (metric) => saved.months?.[key]?.[metric] === totals[key][metric],
+        ),
+      )
+    if (unchanged) return
+    runPluginOperation({
+      mode: 'library_growth',
+      months: JSON.stringify(totals),
+      month: thisMonth,
+      saved_at: new Date().toISOString(),
+    })
+      .then(() => debugLog('Saved library growth'))
+      .catch((err) =>
+        console.error('[OStats] Failed to save library growth:', err),
+      )
+  }
+
+  function createLibraryGrowth(parent, libraryTotals) {
+    // Change per month: 'YYYY-MM' -> amount (less than none when more was
+    // deleted than added). Each tab starts at its own first month.
+    const addedByMonth = { videos: {}, storage: {}, os: {}, watch: {} }
+    let previous = { videos: 0, storage: 0, os: 0, watch: 0 }
+    Object.keys(libraryTotals)
+      .sort()
+      .forEach((month) => {
+        GROWTH_METRICS.forEach((metric) => {
+          const value = libraryTotals[month][metric]
+          if (value === 0 && previous[metric] === 0) return
+          addedByMonth[metric][month] = value - previous[metric]
+        })
+        previous = libraryTotals[month]
+      })
 
     const metrics = {
       videos: {
@@ -2390,12 +2541,14 @@
       const currentKey = monthKey(now.getFullYear(), now.getMonth())
       const grandTotal = totalThrough(currentKey)
       const addedThisYear = grandTotal - totalThrough(`${thisYear - 1}-12`)
+      // "+3", "−1"
+      const signed = (n) => (n < 0 ? `−${format(-n)}` : `+${format(n)}`)
       totalEl.innerHTML = ''
       totalEl.append(
         createEl('strong', '', total(grandTotal)),
         tc(
-          ` · 今年 ${addedThisYear > 0 ? '+' : ''}${format(addedThisYear)}`,
-          ` · ${addedThisYear > 0 ? '+' : ''}${format(addedThisYear)} this year`,
+          ` · 今年 ${signed(addedThisYear)}`,
+          ` · ${signed(addedThisYear)} this year`,
         ),
       )
 
@@ -2407,10 +2560,10 @@
           const key = monthKey(year, m)
           const isFuture = key > currentKey
           bars.push({
-            label: new Date(year, m, 1).toLocaleDateString(fmtDateLocale(), {
+            label: new Date(year, m, 1).toLocaleDateString(locale, {
               month: 'short',
             }),
-            long: new Date(year, m, 1).toLocaleDateString(fmtDateLocale(), {
+            long: new Date(year, m, 1).toLocaleDateString(locale, {
               month: 'long',
               year: 'numeric',
             }),
@@ -2461,8 +2614,8 @@
         col.appendChild(createEl('div', 'os-chart-label', bar.label))
         if (bar.value !== null) {
           barEl.title = tc(
-            `${bar.long}：${total(bar.value)}（+${format(bar.added)}）`,
-            `${bar.long}: ${total(bar.value)} (+${format(bar.added)})`,
+            `${bar.long}：${total(bar.value)}（${signed(bar.added)}）`,
+            `${bar.long}: ${total(bar.value)} (${signed(bar.added)})`,
           )
         }
         // A year's bar opens its months
@@ -2499,9 +2652,12 @@
   const SESSION_MIN_STRETCH_SECONDS = 5
   // Only sessions with at least this many videos are shown (a setting).
   // The others still count toward watch time and Content Viewed.
-  const DEFAULT_SESSION_MIN_VIDEOS = 2
+  const DEFAULT_SESSION_MIN_VIDEOS = 1
   let sessionMinVideos = DEFAULT_SESSION_MIN_VIDEOS
   const isShownSession = (session) => session.videos.size >= sessionMinVideos
+  // Whether each video's time watched is shown in Sessions and Content
+  // Viewed (a setting, off by default). Session totals always show.
+  let showWatchedTime = false
 
   // scenes need their play history (addPlayHistory), to tell which videos
   // Stash counted as watched
@@ -2727,18 +2883,19 @@
     )
   }
 
-  // "9:42pm"; a range drops the first am/pm when both match: "9:42–11:15pm"
+  // "9:42pm", or "21:42" with a 24-hour clock (from Stash's language). A
+  // range drops the first am/pm when both match: "9:42–11:15pm"
   function formatClock(date) {
     const hour = date.getHours()
     const minute = String(date.getMinutes()).padStart(2, '0')
-    if (isZh()) return `${hour}:${minute}`
+    if (uses24HourClock) return `${String(hour).padStart(2, '0')}:${minute}`
     return `${hour % 12 || 12}:${minute}${hour < 12 ? 'am' : 'pm'}`
   }
 
   function formatClockRange(start, end) {
     const from = formatClock(start)
     const to = formatClock(end)
-    if (isZh()) return `${from}–${to}`
+    if (uses24HourClock) return `${from}–${to}`
     return from.slice(-2) === to.slice(-2)
       ? `${from.slice(0, -2)}–${to}`
       : `${from}–${to}`
@@ -2752,7 +2909,7 @@
     yesterday.setDate(yesterday.getDate() - 1)
     if (day === today) return tc('今天', 'Today')
     if (day === getLocalDateString(yesterday)) return tc('昨天', 'Yesterday')
-    return date.toLocaleDateString(fmtDateLocale(), {
+    return date.toLocaleDateString(locale, {
       weekday: 'short',
       month: 'short',
       day: 'numeric',
@@ -2818,7 +2975,9 @@
     container,
     sessions,
     scenes,
-    { perPage = SESSIONS_PER_PAGE } = {},
+    // showDay: off for a single day's list (On This Day), where every
+    // session has the same date
+    { perPage = SESSIONS_PER_PAGE, showDay = true } = {},
   ) {
     const scenesById = new Map(scenes.map((scene) => [String(scene.id), scene]))
     const plural = (n, word) =>
@@ -2860,10 +3019,12 @@
           'os-video-meta',
           image
             ? tc(`${formatClock(time)} · 图片`, `${formatClock(time)} · Image`)
-            : tc(
-                `${formatClock(time)} · ${seconds > 0 ? `观看 ${formatWatched(seconds)}` : '仅 O'}`,
-                `${formatClock(time)} · ${seconds > 0 ? `${formatWatched(seconds)} watched` : 'O only'}`,
-              ),
+            : !showWatchedTime
+              ? formatClock(time)
+              : tc(
+                  `${formatClock(time)} · ${seconds > 0 ? `观看 ${formatWatched(seconds)}` : '仅 O'}`,
+                  `${formatClock(time)} · ${seconds > 0 ? `${formatWatched(seconds)} watched` : 'O only'}`,
+                ),
         ),
       )
       row.appendChild(info)
@@ -2875,7 +3036,63 @@
       return row
     }
 
+    // One video and nothing else (no image O's): a slim row linking
+    // straight to it, like in Edge Stats
+    function isCompact(session) {
+      return session.videos.size === 1 && session.os.every((event) => !event.image)
+    }
+
+    function addCompactRow(session) {
+      const wrap = createEl(
+        'div',
+        session.os.length > 0
+          ? 'os-session-wrap is-compact has-o'
+          : 'os-session-wrap is-compact',
+      )
+      const sceneId = [...session.videos.keys()][0]
+      const scene = scenesById.get(sceneId)
+      const item = scene ? highlightOf({ scene }) : null
+      const row = createEl('a', 'os-session is-compact')
+      if (item) openInNewTab(row, item.href)
+
+      row.appendChild(
+        createEl('span', 'os-session-time', formatClockRange(session.start, session.end)),
+      )
+      const thumb = createEl('img', 'os-session-thumb')
+      thumb.src = item?.cover || ''
+      thumb.loading = 'lazy'
+      thumb.alt = ''
+      row.appendChild(thumb)
+      row.appendChild(
+        createEl('span', 'os-session-title', item?.title || tc(`已删除的场景 ${sceneId}`, `Deleted scene ${sceneId}`)),
+      )
+      if (showWatchedTime) {
+        row.appendChild(
+          createEl('span', 'os-session-watched', formatWatched(session.seconds)),
+        )
+      }
+      const os = session.os.length
+      row.appendChild(
+        createEl('span', 'os-session-o', os > 1 ? `💦 ${os}×` : os ? '💦' : ''),
+      )
+      row.title = tc(
+        `${formatSessionDay(session.start)}，${formatClockRange(session.start, session.end)}：${item?.title || '已删除的场景'}，${os} 次 O` +
+          (showWatchedTime ? `，观看 ${formatWatched(session.seconds)}` : ''),
+        `${formatSessionDay(session.start)}, ${formatClockRange(session.start, session.end)}: ` +
+          `${item?.title || 'Deleted scene'}, ${plural(os, 'O')}` +
+          (showWatchedTime ? `, ${formatWatched(session.seconds)} watched` : ''),
+      )
+
+      wrap.appendChild(row)
+      list.appendChild(wrap)
+      rows.set(session.id, { wrap, setOpen() {} })
+    }
+
     function addRow(session) {
+      if (isCompact(session)) {
+        addCompactRow(session)
+        return
+      }
       // Blue, like an O in Content Viewed, when the session had one
       const wrap = createEl(
         'div',
@@ -2885,11 +3102,13 @@
       row.type = 'button'
 
       const when = createEl('div', 'os-session-when')
-      when.appendChild(createEl('div', 'os-session-day', formatSessionDay(session.start)))
+      if (showDay) {
+        when.appendChild(createEl('div', 'os-session-day', formatSessionDay(session.start)))
+      }
       when.appendChild(
         createEl(
           'div',
-          'os-session-time',
+          showDay ? 'os-session-time' : 'os-session-time is-only',
           formatClockRange(session.start, session.end),
         ),
       )
@@ -3002,6 +3221,7 @@
       streakLabel,
       gapLabel,
       gapNoun,
+      levelSteps = null,
     },
   ) {
     const activeDayKeys = Object.keys(dayTotals)
@@ -3058,14 +3278,37 @@
       }
     })
 
-    // Shade 0-4: nothing, then four steps relative to the busiest day
+    // Shade 0-4: nothing, then four steps. With levelSteps (three
+    // cutoffs) the steps are fixed, so one unusually big day doesn't fade
+    // the rest; without, they're relative to the year's busiest day.
     function getLevel(value, maxValue) {
       if (value <= 0) return 0
+      if (levelSteps) {
+        const below = levelSteps.findIndex((step) => value < step)
+        return below === -1 ? 4 : below + 1
+      }
       return Math.min(4, Math.ceil((value / maxValue) * 4))
     }
 
+    // The legend's tooltip for each shade, with fixed steps
+    function levelRange(level) {
+      if (!levelSteps) return ''
+      if (level === 0) return formatValue(0)
+      if (level === 1)
+        return tc(
+          `少于 ${formatDuration(levelSteps[0])}`,
+          `Under ${formatDuration(levelSteps[0])}`,
+        )
+      if (level === 4)
+        return tc(
+          `${formatDuration(levelSteps[2])} 或更多`,
+          `${formatDuration(levelSteps[2])} or more`,
+        )
+      return `${formatDuration(levelSteps[level - 2])}–${formatDuration(levelSteps[level - 1])}`
+    }
+
     function formatDayLong(date) {
-      return date.toLocaleDateString(fmtDateLocale(), {
+      return date.toLocaleDateString(locale, {
         weekday: 'short',
         month: 'short',
         day: 'numeric',
@@ -3157,10 +3400,13 @@
       const grid = createEl('div', 'os-heatmap-grid')
       grid.style.setProperty('--os-weeks', weeks)
       scroller.appendChild(grid)
-
       const weekdayLabels = isZh()
         ? ['一', '', '三', '', '五', '', '日']
-        : ['Mon', '', 'Wed', '', 'Fri', '', 'Sun']
+        : [0, null, 2, null, 4, null, 6].map((offset) =>
+            offset === null
+              ? ''
+              : formatDate(new Date(2024, 0, 1 + offset), { weekday: 'short' }),
+          )
       weekdayLabels.forEach((label, i) => {
         const weekday = createEl('div', 'os-heatmap-weekday', label)
         weekday.style.gridRow = String(i + 2)
@@ -3174,7 +3420,7 @@
         const monthLabel = createEl(
           'div',
           'os-heatmap-month',
-          first.toLocaleDateString(fmtDateLocale(), { month: 'short' }),
+          first.toLocaleDateString(locale, { month: 'short' }),
         )
         monthLabel.style.gridColumn = String(week + 2)
         grid.appendChild(monthLabel)
@@ -3218,7 +3464,7 @@
           createEl(
             'div',
             'os-heatmap-mini-title',
-            new Date(year, month, 1).toLocaleDateString('en-US', {
+            new Date(year, month, 1).toLocaleDateString(locale, {
               month: 'short',
             }),
           ),
@@ -3348,6 +3594,7 @@
       for (let level = 0; level <= 4; level++) {
         const swatch = createEl('i', 'os-heatmap-cell')
         swatch.dataset.level = String(level)
+        if (levelSteps) swatch.title = levelRange(level)
         legend.appendChild(swatch)
       }
       legend.appendChild(createEl('span', '', tc('多', 'More')))
@@ -3396,6 +3643,8 @@
           `已观看 ${formatDuration(total)}`,
           `${formatDuration(total)} watched`,
         ),
+      // Under 15m, 15–45m, 45m–1h 30m, 1h 30m or more
+      levelSteps: [15 * 60, 45 * 60, 90 * 60],
       streakLabel: tc('最长连续观看天数', 'Longest watch streak'),
       gapLabel: tc('最长中断天数', 'Longest break'),
       gapNoun: tc('观看', 'watch'),
@@ -3433,25 +3682,35 @@
     }
   }
 
-  function createAllTimeStats(grid, stats) {
-    createStatCard(grid, {
-      icon: '💦',
-      value: formatNumber(stats.total_o_count),
-      label: tc("O 总数", "Total O's"),
-      accent: 'var(--os-blue)',
-    })
-    createStatCard(grid, {
-      icon: '▶️',
-      value: formatNumber(stats.total_play_count),
-      label: tc('播放总数', 'Total Plays'),
-      accent: 'var(--os-amber)',
-    })
-    createStatCard(grid, {
-      icon: '🕒',
-      value: formatDuration(stats.total_play_duration),
-      label: tc('总播放时长', 'Total Play Duration'),
-      accent: 'var(--os-green)',
-    })
+  // Stash's totals, each with its own setting. Past a day, the play
+  // duration also shows in days: "1d 17h 41m"
+  function createAllTimeStats(grid, stats, settings) {
+    if (!settings.hideTotalOs) {
+      createStatCard(grid, {
+        icon: '💦',
+        value: formatNumber(stats.total_o_count),
+        label: tc("O 总数", "Total O's"),
+        accent: 'var(--os-blue)',
+      })
+    }
+    if (!settings.hideTotalPlays) {
+      createStatCard(grid, {
+        icon: '▶️',
+        value: formatNumber(stats.total_play_count),
+        label: tc('播放总数', 'Total Plays'),
+        accent: 'var(--os-amber)',
+      })
+    }
+    if (!settings.hideTotalPlayDuration) {
+      const seconds = stats.total_play_duration || 0
+      createStatCard(grid, {
+        icon: '🕒',
+        value: formatDuration(seconds),
+        label: tc('总播放时长', 'Total Play Duration'),
+        sub: seconds >= 86400 ? formatLongDuration(seconds) : null,
+        accent: 'var(--os-green)',
+      })
+    }
   }
 
   function createLibraryStats(grid, stats) {
@@ -3619,7 +3878,7 @@
         const sunday = new Date(monday)
         sunday.setDate(monday.getDate() + 6)
         const short = { month: 'short', day: 'numeric' }
-        label = `${monday.toLocaleDateString(fmtDateLocale(), short)} – ${sunday.toLocaleDateString(fmtDateLocale(), short)}`
+        label = `${monday.toLocaleDateString(locale, short)} – ${sunday.toLocaleDateString(locale, short)}`
         totalText =
           offset === 0 ? tc('（本周）', 'this week') : tc(`（${label}）`, `for ${label}`)
 
@@ -3630,7 +3889,7 @@
           data.push({
             key: dayStr,
             value: dayTotals[dayStr] || 0,
-            label: `${date.toLocaleDateString(fmtDateLocale(), { weekday: 'short' })} ${date.getDate()}`,
+            label: `${date.toLocaleDateString(locale, { weekday: 'short' })} ${date.getDate()}`,
             isCurrent: dayStr === todayStr,
           })
         }
@@ -3641,7 +3900,7 @@
           target.getMonth() + 1,
           0,
         ).getDate()
-        label = target.toLocaleDateString(fmtDateLocale(), {
+        label = target.toLocaleDateString(locale, {
           month: 'long',
           year: 'numeric',
         })
@@ -3678,7 +3937,7 @@
             month: i,
             year: targetYear,
             value: monthTotals[i],
-            label: new Date(targetYear, i, 1).toLocaleDateString(fmtDateLocale(), {
+            label: new Date(targetYear, i, 1).toLocaleDateString(locale, {
               month: 'short',
             }),
             isCurrent: offset === 0 && i === now.getMonth(),
@@ -3983,7 +4242,7 @@
           'os-otd-date',
           isToday
             ? tc('今天', 'Today')
-            : targetDate.toLocaleDateString(fmtDateLocale(), {
+            : targetDate.toLocaleDateString(locale, {
                 month: 'long',
                 day: 'numeric',
                 year: 'numeric',
@@ -3995,12 +4254,12 @@
           'div',
           'os-otd-weekday',
           isToday
-            ? targetDate.toLocaleDateString(fmtDateLocale(), {
+            ? targetDate.toLocaleDateString(locale, {
                 weekday: 'long',
                 month: 'long',
                 day: 'numeric',
               })
-            : targetDate.toLocaleDateString(fmtDateLocale(), { weekday: 'long' }),
+            : targetDate.toLocaleDateString(locale, { weekday: 'long' }),
         ),
       )
       header.appendChild(dateWrap)
@@ -4012,7 +4271,7 @@
       const todayBtn = createEl(
         'button',
         'os-btn',
-        targetDate.toLocaleDateString(fmtDateLocale(), {
+        targetDate.toLocaleDateString(locale, {
           month: 'short',
           day: 'numeric',
           year: 'numeric',
@@ -4181,7 +4440,16 @@
           timelineViz.appendChild(guide)
         }
 
-        const hourLabel = createEl('span', '', formatHourLabel(hour))
+        let displayHour = hour % 12
+        displayHour = displayHour === 0 ? 12 : displayHour
+        const ampm = hour < 12 || hour === 24 ? 'am' : 'pm'
+        const hourLabel = createEl(
+          'span',
+          '',
+          uses24HourClock
+            ? `${String(hour).padStart(2, '0')}:00`
+            : `${displayHour}${ampm}`,
+        )
         Object.assign(hourLabel.style, {
           // At the left edge, clear of the session bars and the markers
           position: 'absolute',
@@ -4285,7 +4553,7 @@
             : tc('（已观看）', ' (watched)')
         marker.title = event.session
           ? tc(`会话 ${event.title}`, `Session ${event.title}`)
-          : `${formatClockTime(hour, minute)} - ${item.title}${note}`
+          : `${formatClock(event.time)} - ${item.title}${note}`
 
         // Thumbnail preview shown on hover, on the same side as the marker
         const thumbnailPreview = createEl('div')
@@ -4431,14 +4699,15 @@
           )
           videoItem.appendChild(infoContainer)
 
-          // Format time in the interface locale (24h for Chinese)
-          const timeStr = formatClockTime(time.getHours(), time.getMinutes())
+          const timeStr = formatClock(time)
 
+          // The time watched in this viewing, like in Sessions; shown once
+          // when a viewing has more than one O or play
           let watchTimeText = image
-            ? `${timeStr}${tc(' · 图片', ' · Image')}`
+            ? tc(`${timeStr} · 图片`, `${timeStr} · Image`)
             : timeStr
           const viewing = scene && viewingOf(String(scene.id), time.getTime())
-          if (viewing && !shownViewings.has(viewing)) {
+          if (showWatchedTime && viewing && !shownViewings.has(viewing)) {
             shownViewings.add(viewing)
             if (viewing.seconds >= 1) {
               watchTimeText = tc(
@@ -4486,6 +4755,7 @@
         sessionsPanel.appendChild(sessionsHead)
         openSession = createSessionList(sessionsPanel, daySessions, scenes, {
           perPage: Infinity,
+          showDay: false,
         })
         if (canCollapse && !sessionsExpanded) {
           sessionsPanel
@@ -4554,6 +4824,469 @@
     window.onThisDayRender = renderDay
   }
 
+  // ===== SETTINGS =====
+  // ⚙ Settings on the stats page opens every setting in one place, in the
+  // order of the page. They're saved as Stash's plugin settings (the same
+  // ones under Settings > Plugins), so they follow you to every device.
+  //
+  // Each setting's key is as in ostats.yml. Settings named hide... are
+  // turned around, so on always means shown.
+  //   row:   the whole section on or off (a switch in its heading)
+  //   cards: the section's cards as outlines: green is shown, red hidden
+  //   items: a switch each; type 'number' for a number box instead
+  function settingsLayout() {
+    return [
+      {
+        title: tc('全局', 'Everywhere'),
+        items: [
+          {
+            key: '00_hideImageOs',
+            label: tc('图片 O', "Image O's"),
+            note: tc(
+              '在统计中计入图片上的 O。每次 O 的时间始终会保存。',
+              "Count O's on images in the stats. Their times are saved either way.",
+            ),
+          },
+        ],
+      },
+      {
+        title: tc('今日与本周', 'Today & Weekly'),
+        row: '01_hideTopStats',
+        cards: [
+          { key: '02_hideTopStatsOsToday', label: tc('今日 O 数', "O's Today"), icon: '💦' },
+          { key: '04_hideTopStatsStreak', label: tc('连续天数', 'Streak'), icon: '🔥' },
+          { key: '04a_hideTodayWatchTime', label: tc('今日观看时长', 'Watch Time Today'), icon: '📺' },
+          { key: '04b_hideTodayVideosWatched', label: tc('今日观看视频数', 'Videos Watched'), icon: '🎞️' },
+          { key: '04c_hideTodayAvgMinPerO', label: tc('平均分钟/O', 'Avg min/O'), icon: '⏱️' },
+        ],
+        items: [
+          {
+            key: '04d_hideThisWeek',
+            label: tc('卡片中显示本周', 'This week in each card'),
+            note: tc(
+              '本周合计、逐日柱状图以及与其他周的对比。',
+              "This week's totals, day-by-day bars and comparisons with other weeks.",
+            ),
+          },
+        ],
+      },
+      {
+        title: tc('全部时间与纪录', 'All Time & Records'),
+        row: '06a_hideAllTimeStats',
+        cards: [
+          { key: '06aa_hideTotalOs', label: tc('O 总数', "Total O's"), icon: '💦' },
+          { key: '06ab_hideTotalPlays', label: tc('播放总数', 'Total Plays'), icon: '▶️' },
+          { key: '06ac_hideTotalPlayDuration', label: tc('总播放时长', 'Total Play Duration'), icon: '🕒' },
+          { key: '06b_hideTopStatsRecordDay', label: tc('单日最多 O', "Most O's in One Day"), icon: '☔' },
+          { key: '06c_hideTopStatsRecordSession', label: tc('单日最长时长', 'Most Time in One Day'), icon: '⌛' },
+          { key: '06d_hideTopStatsAverageMinPerO', label: tc('平均分钟/O', 'Average min/O'), icon: '⏱️' },
+        ],
+      },
+      {
+        title: tc('亮点', 'Highlights'),
+        row: '07_hideSceneHighlights',
+        highlights: true,
+        cards: [
+          { key: '08_hideSceneHighlightsMostOs', label: tc('最 O 场景', "Scene with Most O's") },
+          { key: '09_hideSceneHighlightsLongestPlay', label: tc('最长播放时长', 'Longest Play Duration') },
+          { key: '10_hideSceneHighlightsMostRecentO', label: tc('最近 O', 'Most Recent O') },
+          { key: '11_hideSceneHighlightsOldestO', label: tc('最早 O', 'Oldest O') },
+          {
+            key: '11a_hideHighlightsMostOImage',
+            label: tc('最 O 图片', "Image with Most O's"),
+            needsImageOs: true,
+          },
+        ],
+      },
+      {
+        title: tc('图表与日历', 'Graphs & Calendars'),
+        cards: [
+          { key: '12_hideOGraph', label: tc('O 次数图表', 'O Graph'), icon: '📊' },
+          { key: '13_hideWatchTimeGraph', label: tc('观看时长图表', 'Watch Time Graph'), icon: '📈' },
+          { key: '13a_hideOCalendar', label: tc('O 日历', 'O Calendar'), icon: '🗓️' },
+          { key: '13b_hideWatchCalendar', label: tc('观看日历', 'Watch Calendar'), icon: '📅' },
+        ],
+      },
+      { title: tc('表现最佳', 'Top Performing'), row: '14_hideTopPerforming' },
+      {
+        title: tc('当日回顾', 'On This Day'),
+        row: '15_hideOnThisDay',
+        items: [
+          {
+            key: '16_hideOnThisDayTimelineOs',
+            label: tc('时间线上的 O 标记', "O's on the timeline"),
+            note: tc('蓝色标记表示每次 O。', 'Blue markers for each O.'),
+          },
+          {
+            key: '17_showOnThisDayTimelineWatches',
+            label: tc('时间线上的观看标记', 'Watches on the timeline'),
+            note: tc(
+              '灰色标记表示没有 O 但观看过的视频。',
+              'Gray markers for videos watched without an O.',
+            ),
+          },
+          {
+            key: '20_hideOnThisDayStats',
+            label: tc('统计', 'Stats'),
+            note: tc(
+              "当天的 O 数、观看时长、观看视频数和平均分钟/O。",
+              "The day's O's, watch time, videos watched and average min/O.",
+            ),
+          },
+        ],
+      },
+      {
+        title: tc('会话', 'Sessions'),
+        row: '20a_hideSessions',
+        rowNote: tc(
+          '显示在当日回顾中。隐藏时仍会记录。',
+          "In On This Day. They're still recorded while hidden.",
+        ),
+        items: [
+          {
+            key: '20d_showWatchedTime',
+            label: tc('每个视频的观看时长', 'Time watched per video'),
+            note: tc(
+              '显示在会话和查看的内容中。会话总时长始终显示。',
+              "In Sessions and Content Viewed. A session's total always shows.",
+            ),
+          },
+          {
+            key: '20b_sessionBreakMinutes',
+            type: 'number',
+            label: tc('会话间隔', 'Break between sessions'),
+            unit: tc('分钟', 'minutes'),
+            fallback: DEFAULT_SESSION_BREAK_MINUTES,
+            note: tc('停止播放多久后开始新会话。', 'How long nothing plays before a new session starts.'),
+          },
+          {
+            key: '20c_sessionMinVideos',
+            type: 'number',
+            label: tc('会话所需视频数', 'Videos needed for a session'),
+            unit: tc('个视频', 'videos'),
+            fallback: DEFAULT_SESSION_MIN_VIDEOS,
+            note: tc(
+              '视频更少的会话仍计入观看时长。',
+              'Sessions with fewer still count toward watch time.',
+            ),
+          },
+        ],
+      },
+      {
+        title: tc('媒体库', 'Library'),
+        items: [
+          {
+            key: '21_showLibraryStats',
+            label: tc('媒体库', 'Library'),
+            note: tc(
+              '场景、图片、图库、演员、工作室、合集和标签。',
+              'Scenes, images, galleries, performers, studios, groups and tags.',
+            ),
+          },
+          {
+            key: '21a_hideLibraryGrowth',
+            label: tc('媒体库增长', 'Library Growth'),
+            note: tc('媒体库逐月的增长情况。', 'How your library has grown, month by month.'),
+          },
+        ],
+      },
+      {
+        title: tc('备份', 'Backup'),
+        items: [
+          {
+            key: '22_hideExportImportButtons',
+            label: tc('导出与导入按钮', 'Export and Import buttons'),
+            note: tc('位于页面底部。', 'At the bottom of the page.'),
+          },
+        ],
+      },
+    ]
+  }
+
+  // hide... settings are turned around: on means shown
+  const isHideKey = (key) => /^\d+[a-z]*_hide/.test(key)
+
+  // The settings as Stash saved them, keys and all
+  async function getRawPluginConfig() {
+    const data = await callGQL({ query: 'query { configuration { plugins } }' })
+    return { ...(data.configuration?.plugins?.oStatsI18n || {}) }
+  }
+
+  // Stash replaces all of a plugin's settings at once, so every save sends
+  // them all. Saves go one at a time; a change made while one is going is
+  // sent once it's done.
+  function createSettingsSaver(config, onStatus) {
+    let saving = false
+    let queued = false
+    async function save() {
+      if (saving) {
+        queued = true
+        return
+      }
+      saving = true
+      onStatus(tc('保存中…', 'Saving…'))
+      try {
+        await callGQL({
+          query: `mutation ($input: Map!) {
+            configurePlugin(plugin_id: "${PLUGIN_ID}", input: $input)
+          }`,
+          variables: { input: { ...config } },
+        })
+        onStatus(queued ? tc('保存中…', 'Saving…') : tc('已保存', 'Saved'))
+      } catch (e) {
+        console.error('[OStats] Failed to save settings:', e)
+        onStatus(tc("保存失败，请重试。", "Couldn't save. Try again."), true)
+      } finally {
+        saving = false
+        if (queued) {
+          queued = false
+          save()
+        }
+      }
+    }
+    return save
+  }
+
+  // A sliding switch; onChange gets the new state
+  function createSwitch(on, onChange, label) {
+    const button = createEl('button', 'os-switch')
+    button.type = 'button'
+    button.setAttribute('role', 'switch')
+    button.setAttribute('aria-label', label)
+    const set = (value) => {
+      on = value
+      button.setAttribute('aria-checked', String(on))
+    }
+    set(on)
+    button.addEventListener('click', () => {
+      set(!on)
+      onChange(on)
+    })
+    return { button, set }
+  }
+
+  async function openSettings() {
+    if (document.querySelector('.os-settings-overlay')) return
+    const overlay = createEl('div', 'os-settings os-settings-overlay')
+    const dialog = createEl('div', 'os-settings-dialog')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-label', tc('O 统计设置', 'O Stats settings'))
+    overlay.appendChild(dialog)
+    document.body.appendChild(overlay)
+    const bodyOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+
+    const head = createEl('div', 'os-settings-head')
+    const titleWrap = createEl('div')
+    titleWrap.appendChild(createEl('h3', 'os-settings-title', tc('设置', 'Settings')))
+    const status = createEl(
+      'div',
+      'os-settings-status',
+      tc('更改会即时保存，并在关闭后生效。', 'Changes save as you go and show when you close this.'),
+    )
+    titleWrap.appendChild(status)
+    head.appendChild(titleWrap)
+    const closeBtn = createEl('button', 'os-btn os-btn-icon', '✕')
+    closeBtn.type = 'button'
+    closeBtn.title = tc('关闭', 'Close')
+    head.appendChild(closeBtn)
+    dialog.appendChild(head)
+
+    const body = createEl('div', 'os-settings-body')
+    body.appendChild(createEl('div', 'os-settings-loading', tc('加载中…', 'Loading…')))
+    dialog.appendChild(body)
+
+    const foot = createEl('div', 'os-settings-foot')
+    const pluginsLink = createEl(
+      'a',
+      'os-settings-link',
+      tc('也可在「设置 → 插件」中修改', 'Also under Settings > Plugins'),
+    )
+    pluginsLink.href = '/settings?tab=plugins'
+    const doneBtn = createEl('button', 'os-btn os-btn-primary', tc('完成', 'Done'))
+    doneBtn.type = 'button'
+    foot.append(pluginsLink, doneBtn)
+    dialog.appendChild(foot)
+
+    let changed = false
+    function close() {
+      overlay.remove()
+      document.body.style.overflow = bodyOverflow
+      document.removeEventListener('keydown', onKey)
+      // Redraw the page with the new settings
+      if (changed) redrawStats()
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') close()
+    }
+    document.addEventListener('keydown', onKey)
+    overlay.addEventListener('mousedown', (e) => {
+      if (e.target === overlay) close()
+    })
+    closeBtn.addEventListener('click', close)
+    doneBtn.addEventListener('click', close)
+
+    let config
+    try {
+      config = await getRawPluginConfig()
+    } catch (e) {
+      console.error('[OStats] Failed to load settings:', e)
+      body.innerHTML = ''
+      body.appendChild(
+        createEl(
+          'div',
+          'os-settings-loading',
+          tc('无法加载设置。', "Couldn't load the settings."),
+        ),
+      )
+      return
+    }
+    const save = createSettingsSaver(config, (text, isError) => {
+      status.innerText = text
+      status.classList.toggle('is-error', !!isError)
+    })
+    // Keys whose look depends on another (cards under a section switch,
+    // Image with Most O's under Image O's) are redrawn when it changes
+    const refreshers = []
+    const refreshAll = () => refreshers.forEach((refresh) => refresh())
+    const isShown = (key) =>
+      isHideKey(key) ? !config[key] : !!config[key]
+    function setShown(key, shown) {
+      config[key] = isHideKey(key) ? !shown : shown
+      changed = true
+      save()
+      refreshAll()
+    }
+
+    body.innerHTML = ''
+    settingsLayout().forEach((group) => {
+      const section = createEl('section', 'os-settings-section')
+      const sectionHead = createEl('div', 'os-settings-section-head')
+      const headText = createEl('div')
+      headText.appendChild(createEl('h4', 'os-settings-section-title', group.title))
+      if (group.rowNote) {
+        headText.appendChild(createEl('div', 'os-settings-note', group.rowNote))
+      }
+      sectionHead.appendChild(headText)
+      section.appendChild(sectionHead)
+      body.appendChild(section)
+
+      const rowShown = () => !group.row || isShown(group.row)
+      if (group.row) {
+        const rowState = createEl('span', 'os-settings-state')
+        const toggle = createSwitch(
+          isShown(group.row),
+          (on) => setShown(group.row, on),
+          tc(`显示 ${group.title}`, `Show ${group.title}`),
+        )
+        const control = createEl('label', 'os-settings-row-switch')
+        control.append(rowState, toggle.button)
+        sectionHead.appendChild(control)
+        refreshers.push(() => {
+          rowState.innerText = rowShown() ? tc('已显示', 'Showing') : tc('已隐藏', 'Hidden')
+          section.classList.toggle('is-off', !rowShown())
+        })
+      }
+
+      if (group.cards) {
+        const cards = createEl(
+          'div',
+          group.highlights ? 'os-settings-cards is-highlights' : 'os-settings-cards',
+        )
+        section.appendChild(cards)
+        group.cards.forEach((card) => {
+          const tile = createEl('button', 'os-settings-card')
+          tile.type = 'button'
+          if (group.highlights) {
+            tile.appendChild(createEl('span', 'os-skeleton-thumb'))
+          } else {
+            tile.appendChild(createEl('span', 'os-skeleton-icon', card.icon))
+            tile.appendChild(createEl('span', 'os-skeleton-value'))
+          }
+          tile.appendChild(createEl('span', 'os-settings-card-label', card.label))
+          const state = createEl('span', 'os-settings-card-state')
+          tile.appendChild(state)
+          tile.addEventListener('click', () => setShown(card.key, !isShown(card.key)))
+          cards.appendChild(tile)
+          refreshers.push(() => {
+            const shown = isShown(card.key)
+            const unavailable = !!card.needsImageOs && !isShown('00_hideImageOs')
+            tile.classList.toggle('is-on', shown && !unavailable)
+            tile.classList.toggle('is-unavailable', unavailable)
+            tile.disabled = unavailable || !rowShown()
+            state.innerText = unavailable
+              ? tc("需开启图片 O", "Needs Image O's")
+              : shown
+                ? tc('已显示', 'Showing')
+                : tc('已隐藏', 'Hidden')
+            tile.title = unavailable
+              ? tc("请先在顶部开启「图片 O」", "Turn on Image O's (at the top) to show this")
+              : tc(`点击${shown ? '隐藏' : '显示'}`, `Click to ${shown ? 'hide' : 'show'}`)
+          })
+        })
+      }
+
+      ;(group.items || []).forEach((item) => {
+        const line = createEl('div', 'os-settings-item')
+        const text = createEl('div', 'os-settings-item-text')
+        text.appendChild(createEl('div', 'os-settings-item-label', item.label))
+        if (item.note) text.appendChild(createEl('div', 'os-settings-note', item.note))
+        line.appendChild(text)
+        section.appendChild(line)
+
+        if (item.type === 'number') {
+          const wrap = createEl('label', 'os-settings-number')
+          const input = createEl('input')
+          input.type = 'number'
+          input.min = '1'
+          input.step = '1'
+          input.placeholder = String(item.fallback)
+          input.value = Number(config[item.key]) > 0 ? String(config[item.key]) : ''
+          input.setAttribute('aria-label', item.label)
+          // Empty or not a positive number: back to the default
+          input.addEventListener('change', () => {
+            const value = Math.round(Number(input.value))
+            if (value > 0) config[item.key] = value
+            else delete config[item.key]
+            input.value = value > 0 ? String(value) : ''
+            changed = true
+            save()
+          })
+          wrap.append(input, createEl('span', 'os-settings-unit', item.unit))
+          line.appendChild(wrap)
+          refreshers.push(() => (input.disabled = !rowShown()))
+          return
+        }
+
+        const state = createEl('span', 'os-settings-state')
+        const toggle = createSwitch(
+          isShown(item.key),
+          (on) => setShown(item.key, on),
+          item.label,
+        )
+        const control = createEl('label', 'os-settings-item-switch')
+        control.append(state, toggle.button)
+        line.appendChild(control)
+        refreshers.push(() => {
+          state.innerText = isShown(item.key) ? tc('已显示', 'Showing') : tc('已隐藏', 'Hidden')
+          toggle.button.disabled = !rowShown()
+          line.classList.toggle('is-off', !rowShown())
+        })
+      })
+    })
+    refreshAll()
+  }
+
+  // Draw the stats page again, as with new settings
+  function redrawStats() {
+    const root = document.getElementById('ostats-root')
+    if (!root) return
+    const statsPage = root.parentElement
+    root.remove()
+    window.onThisDayRender = null
+    setupStats(statsPage)
+  }
+
   onPageChange((path) => {
     if (path !== '/stats') return
     const statsPage = document.querySelector('div.container-fluid div.mt-5')
@@ -4567,6 +5300,8 @@
     const root = createEl('div', 'os')
     root.id = 'ostats-root'
     el.appendChild(root)
+    // Dates and times are written in Stash's language
+    await localeReady
 
     // Page header
     const hero = createEl('header', 'os-hero')
@@ -4578,7 +5313,7 @@
       createEl(
         'div',
         'os-hero-sub',
-        new Date().toLocaleDateString(fmtDateLocale(), {
+        new Date().toLocaleDateString(locale, {
           weekday: 'long',
           month: 'long',
           day: 'numeric',
@@ -4588,13 +5323,11 @@
     )
     heroTitle.appendChild(heroText)
     hero.appendChild(heroTitle)
-    const settingsLink = createEl('a', 'os-btn', tc('⚙ 设置', '⚙ Settings'))
-    settingsLink.href = '/settings?tab=plugins'
-    settingsLink.title = tc(
-      'O Stats 设置在「插件」标签页下',
-      'O Stats settings are under Plugins',
-    )
-    hero.appendChild(settingsLink)
+    const settingsBtn = createEl('button', 'os-btn', tc('⚙ 设置', '⚙ Settings'))
+    settingsBtn.type = 'button'
+    settingsBtn.title = tc('选择 O 统计显示的内容', 'Choose what O Stats shows')
+    settingsBtn.addEventListener('click', openSettings)
+    hero.appendChild(settingsBtn)
     root.appendChild(hero)
 
     // Fast path: load lightweight stats data first.
@@ -4765,9 +5498,16 @@
     }
 
     // Stash's totals, then the records
+    const showTotals =
+      libraryStats &&
+      !(
+        settings.hideTotalOs &&
+        settings.hideTotalPlays &&
+        settings.hideTotalPlayDuration
+      )
     if (
       !settings.hideAllTimeStats &&
-      (libraryStats || allTimeRecords.length > 0)
+      (showTotals || allTimeRecords.length > 0)
     ) {
       const section = createSection(
         root,
@@ -4775,7 +5515,7 @@
       )
       const grid = createEl('div', 'os-grid os-grid-row')
       section.appendChild(grid)
-      if (libraryStats) createAllTimeStats(grid, libraryStats)
+      if (showTotals) createAllTimeStats(grid, libraryStats, settings)
       for (const [, create] of allTimeRecords) await create(grid)
     }
 
@@ -4835,7 +5575,7 @@
     // Sessions, from the playback stretches. The break that ends one is a
     // setting (minutes); anything that isn't a positive number uses 30.
     // So is how many videos one needs to be shown; anything that isn't a
-    // positive number uses 2. They need play history (to list only the
+    // positive number uses 1. They need play history (to list only the
     // videos Stash counted as watched), so they're worked out once it has
     // loaded, below.
     const sessionBreak =
@@ -4846,6 +5586,7 @@
       Number(settings.sessionMinVideos) > 0
         ? Number(settings.sessionMinVideos)
         : DEFAULT_SESSION_MIN_VIDEOS
+    showWatchedTime = !!settings.showWatchedTime
     // Recent Sessions is hidden for now; On This Day lists each day's
     let sessionsSection = null
     if (SHOW_RECENT_SESSIONS && !settings.hideSessions) {
@@ -4879,12 +5620,14 @@
       getLibraryGrowthScenes()
         .then((libraryScenes) => {
           loading.remove()
-          createLibraryGrowth(
-            section,
+          const libraryTotals = getLibraryTotals(
             libraryScenes,
             oHistoryCache,
             watchTimeData,
+            oData.libraryGrowth,
           )
+          saveLibraryTotals(libraryTotals, oData.libraryGrowth)
+          createLibraryGrowth(section, libraryTotals)
           // An empty library has nothing to show
           if (section.children.length === 1) section.remove()
         })
